@@ -118,7 +118,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 8),
                   Text(
                     '在 PC 的「设置 → 远程控制」生成配对连接串，复制后粘贴到这里。'
-                    '只需导入一次：手机被 PC 批准后会用同一身份自动重连，不再需要口令。',
+                    '每台手机要单独生成一次配对码（一条串只登记一台设备，最多 3 台）；'
+                    '被 PC 批准后会用同一身份自动重连，不再需要口令。',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                   const SizedBox(height: 12),
@@ -261,9 +262,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text('说明', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 8),
                   Text(
-                    '手机端只读 PC 上的会话与轮次；命令按宿主权限档位放行。'
-                    '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认。'
-                    '同一时间只允许一台设备：批准新手机后，PC 会自动撤销上一台。',
+                    '手机端可以：看会话列表、进会话看轮次与流式输出、发提示词、处理审批卡。'
+                    '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认；'
+                    '每台手机独立身份，最多登记 3 台，PC 侧可单独撤销任意一台。',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                 ],

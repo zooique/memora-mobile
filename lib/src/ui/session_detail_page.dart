@@ -1,0 +1,346 @@
+/// 会话详情页 —— 手机端的**操作面**：看轮次、看流式输出、发提示词、处理审批。
+///
+/// 数据真源：`BridgeConnectionController` 里的 [SessionView]（快照全量 + 增量合并的唯一产物）。
+/// 本页不解析帧、不维护连接，只做两件事：渲染 [SessionView]、把用户动作交回控制器。
+///
+/// 边界（如实写清，避免被读成「手机端已完全对齐 PC」）：
+///   - 过程事件（工具调用细节）当前只保留在数据里，不逐条渲染；正文与相位已可见；
+///   - 审批卡只在 `attention` 提醒到达时出现——若打开会话前 PC 已弹卡，本端可能收不到
+///     requestId，此时按相位只显示「等待审批」，需等下一张卡或到 PC 处理。
+library;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:memora_mobile/memora_mobile.dart';
+
+import 'connection_controller.dart';
+
+/// 会话详情页。
+class SessionDetailPage extends StatefulWidget {
+  /// 构造详情页。
+  ///
+  /// @param controller 连接控制器（与列表页同一份）
+  /// @param sid        会话定址
+  /// @param title      列表页带来的标题（仅展示；不承担定址）
+  const SessionDetailPage({
+    super.key,
+    required this.controller,
+    required this.sid,
+    required this.title,
+  });
+
+  /// 连接控制器。
+  final BridgeConnectionController controller;
+
+  /// 会话定址。
+  final String sid;
+
+  /// 会话标题（展示用）。
+  final String title;
+
+  @override
+  State<SessionDetailPage> createState() => _SessionDetailPageState();
+}
+
+/// [SessionDetailPage] 的状态：输入框 + 订阅控制器 + 进入即订阅。
+class _SessionDetailPageState extends State<SessionDetailPage> {
+  /// 提示词输入框。
+  final TextEditingController _input = TextEditingController();
+
+  /// 滚动控制器（发送后滚到底，看到自己刚发的那条）。
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onChanged);
+    // 进入即订阅并拉快照；页面关闭时由 dispose 释放视图
+    widget.controller.openSession(widget.sid);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onChanged);
+    widget.controller.closeSession();
+    _input.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// 控制器状态变化时重建（相位 / 增量 / 错误都从这里来）。
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
+  Future<void> _send() async {
+    final bool sent = await widget.controller.sendPrompt(_input.text);
+    if (!sent) return;
+    _input.clear();
+    // 等一帧布局完成再滚到底
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) {
+        _scroll.animateTo(
+          _scroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final SessionView? view = widget.controller.activeView;
+    final bool connected = widget.controller.status == BridgeConnectionStatus.connected;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+      body: Column(
+        children: <Widget>[
+          _PhaseBar(view: view),
+          if (view?.attention.isNotEmpty ?? false)
+            ...view!.attention.map(
+              (ConfirmAttentionFrame item) => _AttentionCard(
+                attention: item,
+                onApprove: () => widget.controller.answerConfirm(item.requestId, true),
+                onReject: () => widget.controller.answerConfirm(item.requestId, false),
+              ),
+            ),
+          Expanded(
+            child: view == null
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.builder(
+                    controller: _scroll,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    itemCount: view.rounds.length,
+                    itemBuilder: (BuildContext context, int index) =>
+                        _RoundCard(round: view.rounds[index]),
+                  ),
+          ),
+          if (view?.error != null)
+            Container(
+              width: double.infinity,
+              color: colors.errorContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Text(
+                view!.error!,
+                style: TextStyle(color: colors.onErrorContainer),
+              ),
+            ),
+          _InputBar(
+            controller: _input,
+            enabled: connected && view != null && !view.isRunning && !view.isConfirmPending,
+            hint: _inputHint(view, connected),
+            onSend: _send,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 输入框提示：把「为什么现在不能发」写在框里，而不是默默禁用。
+  String _inputHint(SessionView? view, bool connected) {
+    if (!connected) return '未连接 PC';
+    if (view == null) return '正在载入会话…';
+    if (view.isConfirmPending) return '等待审批：请先处理上方审批卡';
+    if (view.isRunning) return '生成中… 结束后可继续输入';
+    return '输入提示词，发送后由 PC 执行';
+  }
+}
+
+/// 相位条（如实展示 PC 端这一轮的运行状态）。
+class _PhaseBar extends StatelessWidget {
+  /// 构造相位条。
+  const _PhaseBar({required this.view});
+
+  /// 当前会话视图（null = 尚未载入）。
+  final SessionView? view;
+
+  @override
+  Widget build(BuildContext context) {
+    final String phase = view?.phase ?? 'loading';
+    final (String label, Color color) = switch (phase) {
+      'running' => ('生成中', Colors.blue),
+      'waiting' => ('等待输入', Colors.orange),
+      'settled' => ('已收场', Colors.green),
+      'confirm-pending' => ('待审批', Colors.deepOrange),
+      'idle' => ('空闲', Colors.grey),
+      _ => ('载入中', Colors.grey),
+    };
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      color: color.withValues(alpha: 0.12),
+      child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+    );
+  }
+}
+
+/// 审批卡（批准 / 拒绝直接回执宿主）。
+class _AttentionCard extends StatelessWidget {
+  /// 构造审批卡。
+  const _AttentionCard({
+    required this.attention,
+    required this.onApprove,
+    required this.onReject,
+  });
+
+  /// 提醒帧（含应答所需的 requestId）。
+  final ConfirmAttentionFrame attention;
+
+  /// 批准。
+  final VoidCallback onApprove;
+
+  /// 拒绝。
+  final VoidCallback onReject;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      color: colors.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('PC 上有待批准的操作', style: Theme.of(context).textTheme.titleSmall),
+            if (attention.label != null) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(attention.label!, style: Theme.of(context).textTheme.bodySmall),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: <Widget>[
+                TextButton(onPressed: onReject, child: const Text('拒绝')),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: onApprove, child: const Text('批准')),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 一轮对话卡片（用户消息 + 助手正文；裁剪时如实标注）。
+class _RoundCard extends StatelessWidget {
+  /// 构造轮卡片。
+  const _RoundCard({required this.round});
+
+  /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
+  final Map<String, Object?> round;
+
+  /// 读取消息正文（字段缺失按空串；不猜结构）。
+  String _contentOf(Object? message) {
+    if (message is! Map<String, Object?>) return '';
+    final Object? content = message['content'];
+    return content is String ? content : '';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    final String userText = _contentOf(round['userMessage']);
+    final String assistantText = _contentOf(round['assistantMessage']);
+    final bool truncated = round['truncated'] == true;
+    final bool running = round['status'] == 'running';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (userText.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: colors.primaryContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(userText),
+            ),
+          const SizedBox(height: 6),
+          if (assistantText.isNotEmpty)
+            SelectableText(assistantText)
+          else if (running)
+            Text('生成中…', style: TextStyle(color: colors.outline)),
+          if (truncated) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              '（这一轮内容过长，移动端只显示截断后的部分）',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 底部输入条（发送按钮 + 提示词输入）。
+class _InputBar extends StatelessWidget {
+  /// 构造输入条。
+  const _InputBar({
+    required this.controller,
+    required this.enabled,
+    required this.hint,
+    required this.onSend,
+  });
+
+  /// 输入框控制器。
+  final TextEditingController controller;
+
+  /// 当前是否允许发送。
+  final bool enabled;
+
+  /// 输入框提示（说明当前不可发的原因）。
+  final String hint;
+
+  /// 发送回调。
+  final Future<void> Function() onSend;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        decoration: BoxDecoration(
+          border: Border(top: BorderSide(color: colors.outlineVariant)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: controller,
+                enabled: enabled,
+                minLines: 1,
+                maxLines: 4,
+                textInputAction: TextInputAction.newline,
+                decoration: InputDecoration(
+                  hintText: hint,
+                  isDense: true,
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              onPressed: enabled ? () => onSend() : null,
+              icon: const Icon(Icons.send),
+              tooltip: '发送',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

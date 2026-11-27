@@ -35,6 +35,42 @@ enum BridgeConnectionStatus {
   failed,
 }
 
+/// 打开中的会话视图（详情页的唯一渲染真源）
+///
+/// 为什么用「整段替换 + 增量合并」而不是直接渲染帧：快照是**全量**（收场 / 重同步时全量替换），
+/// `delta` 是**增量**（只追加最后一段正文 / 推进相位）。两条路径写同一份数据，
+/// 页面永远读这一份，避免「帧到了但界面还是旧的」。
+final class SessionView {
+  /// 构造。
+  SessionView({
+    required this.sid,
+    required this.phase,
+    required this.rounds,
+    List<ConfirmAttentionFrame>? attention,
+  }) : attention = attention ?? <ConfirmAttentionFrame>[];
+
+  /// 会话定址。
+  final String sid;
+
+  /// 相位（`idle` / `running` / `waiting` / `settled` / `confirm-pending`）。
+  String phase;
+
+  /// 轮次列表（`TrimmedRound` 原始对象；字段读取集中在详情页的 `_RoundCard`）。
+  List<Map<String, Object?>> rounds;
+
+  /// 待裁决审批（来自 `attention` 帧；应答后从列表移除）。
+  final List<ConfirmAttentionFrame> attention;
+
+  /// 最近一次该会话的错误提示（可上屏；成功发送后清空）。
+  String? error;
+
+  /// 是否正在生成（决定输入框可用性与「生成中」占位）。
+  bool get isRunning => phase == 'running';
+
+  /// 是否有待裁决审批（此时宿主拒绝 send，输入框也应禁用）。
+  bool get isConfirmPending => phase == 'confirm-pending' || attention.isNotEmpty;
+}
+
 /// 连接控制器（一个 App 实例一份）。
 final class BridgeConnectionController extends ChangeNotifier {
   /// 构造。
@@ -62,6 +98,12 @@ final class BridgeConnectionController extends ChangeNotifier {
 
   /// 当前连接（未连接 = null）。
   BridgeClient? _client;
+
+  /// 帧订阅（连接建立后挂上；断开 / 重连时取消）。
+  StreamSubscription<WireFrame>? _frameSub;
+
+  /// 当前打开的会话视图（详情页关闭 = null）。
+  SessionView? activeView;
 
   /// 是否已释放（dispose 后不再 notify，避免「setState after dispose」）。
   bool _disposed = false;
@@ -193,6 +235,86 @@ final class BridgeConnectionController extends ChangeNotifier {
     _notify();
   }
 
+  /// 打开会话详情：订阅该 sid 并取一份快照。
+  ///
+  /// 失败不抛出：错误写进 [SessionView.error]，详情页照常渲染（空态 + 原因），
+  /// 不让「进会话」变成点了没反应。
+  Future<void> openSession(String sid) async {
+    activeView = SessionView(sid: sid, phase: 'idle', rounds: <Map<String, Object?>>[]);
+    _notify();
+    final BridgeClient? client = _client;
+    if (client == null) {
+      activeView?.error = '还没有连上 PC。';
+      _notify();
+      return;
+    }
+    try {
+      final SnapshotFrame snapshot = await client.subscribe(sid);
+      if (activeView?.sid != sid) return;
+      _applySnapshot(snapshot);
+    } on Object catch (openError) {
+      if (activeView?.sid != sid) return;
+      activeView?.error = _describeError(openError);
+    }
+    _notify();
+  }
+
+  /// 关闭会话详情（停止渲染；订阅留在 PC 侧，重进会重新拉快照覆盖）。
+  void closeSession() {
+    activeView = null;
+    _notify();
+  }
+
+  /// 在当前会话发一条提示词。
+  ///
+  /// @param text 用户输入（去首尾空白后为空 = 不发）
+  /// @returns 是否已交给宿主（`false` 时 [SessionView.error] 或 [notice] 有原因）
+  Future<bool> sendPrompt(String text) async {
+    final SessionView? view = activeView;
+    final BridgeClient? client = _client;
+    if (view == null || client == null) return false;
+    final String body = text.trim();
+    if (body.isEmpty) return false;
+    try {
+      final SendCommandFrame frame = buildSendCommandFrame(
+        rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+        sid: view.sid,
+        text: text,
+      );
+      // 宿主受理后由它推 status / 正文增量；这里不乐观改相位（不猜 PC 的裁决）
+      client.sendRaw(frame.toWireJson());
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (sendError) {
+      view.error = _describeError(sendError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 应答一张审批卡（批准 / 拒绝）。
+  Future<void> answerConfirm(String requestId, bool approved) async {
+    final SessionView? view = activeView;
+    final BridgeClient? client = _client;
+    if (view == null || client == null) return;
+    try {
+      final ConfirmAnswerCommandFrame frame = buildConfirmAnswerFrame(
+        rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+        sid: view.sid,
+        requestId: requestId,
+        approved: approved,
+      );
+      client.sendRaw(frame.toWireJson());
+      // 宿主裁决后推快照 / 相位；本端先移除这张卡，等后续帧确认
+      view.attention.removeWhere((item) => item.requestId == requestId);
+      view.error = null;
+    } on Object catch (answerError) {
+      view.error = _describeError(answerError);
+    }
+    _notify();
+  }
+
   /// 清除本地档案（PC 端仍需在设置页撤销设备，AB 两侧各管各的）。
   Future<void> forgetProfile() async {
     await _closeClient();
@@ -236,6 +358,9 @@ final class BridgeConnectionController extends ChangeNotifier {
       _client = client;
       status = BridgeConnectionStatus.connected;
       error = null;
+      // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）
+      await _frameSub?.cancel();
+      _frameSub = client.frames.listen(_onFrame);
     } on Object catch (connectError) {
       await client.close();
       status = BridgeConnectionStatus.failed;
@@ -255,6 +380,10 @@ final class BridgeConnectionController extends ChangeNotifier {
 
   /// 关闭现有连接（幂等；失败不打断新连接流程）。
   Future<void> _closeClient() async {
+    await _frameSub?.cancel();
+    _frameSub = null;
+    // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
+    activeView = null;
     final BridgeClient? client = _client;
     _client = null;
     if (client != null) {
@@ -266,19 +395,77 @@ final class BridgeConnectionController extends ChangeNotifier {
     }
   }
 
+  /// 帧旁听：只处理「属于当前打开会话」的下行事实；其余（列表等）由各自请求消费。
+  void _onFrame(WireFrame frame) {
+    final SessionView? view = activeView;
+    if (view == null) return;
+    switch (frame) {
+      case SnapshotFrame snapshot when snapshot.sid == view.sid:
+        _applySnapshot(snapshot);
+      case StatusDeltaFrame status when status.sid == view.sid:
+        view.phase = status.phase;
+        if (status.phase != 'confirm-pending') view.attention.clear();
+      case AppendTextDeltaFrame append when append.sid == view.sid:
+        _appendText(view, append.roundId, append.text);
+      case ConfirmAttentionFrame attention when attention.sid == view.sid:
+        // 同一 requestId 不重复入列（宿主可能重发提醒）
+        if (!view.attention.any((item) => item.requestId == attention.requestId)) {
+          view.attention.add(attention);
+        }
+        view.phase = 'confirm-pending';
+      case ResetRequiredFrame reset when reset.sid == view.sid:
+        // 水位不可补：重拉快照（不拿旧数据冒充最新）
+        unawaited(openSession(view.sid));
+      case ErrFrame err when err.sid == view.sid:
+        view.error = _describeCode(err.code, err.msg);
+      default:
+        return;
+    }
+    _notify();
+  }
+
+  /// 快照落地：全量替换轮次与相位（收场 / 重同步都走这里）。
+  void _applySnapshot(SnapshotFrame snapshot) {
+    final SessionView? view = activeView;
+    if (view == null || view.sid != snapshot.sid) return;
+    view.rounds = List<Map<String, Object?>>.of(snapshot.rounds);
+    view.phase = snapshot.phase;
+    // 快照是当前真相：相位不在待审批，就说明旧审批卡已失效
+    if (snapshot.phase != 'confirm-pending') view.attention.clear();
+    view.error = null;
+  }
+
+  /// 正文增量：按 `roundId` 追加到最后一段（轮不存在则新建一轮，避免首帧前丢字）。
+  void _appendText(SessionView view, String roundId, String suffix) {
+    Map<String, Object?>? target;
+    for (final Map<String, Object?> round in view.rounds) {
+      if (round['id'] == roundId) {
+        target = round;
+        break;
+      }
+    }
+    if (target == null) {
+      // 快照还没到 / 首帧先到：先落一轮占位，后续快照会整体覆盖
+      target = <String, Object?>{
+        'id': roundId,
+        'userMessage': <String, Object?>{'role': 'user', 'content': ''},
+        'status': 'running',
+      };
+      view.rounds.add(target);
+    }
+    final Object? rawAssistant = target['assistantMessage'];
+    final Map<String, Object?> assistant = rawAssistant is Map<String, Object?>
+        ? rawAssistant
+        : <String, Object?>{'role': 'assistant', 'content': ''};
+    assistant['content'] = '${assistant['content'] ?? ''}$suffix';
+    target['assistantMessage'] = assistant;
+    if (target['status'] is! String) target['status'] = 'running';
+  }
+
   /// 把异常翻译成用户能懂的一句话（不暴露内部类型名）。
   String _describeError(Object error) {
     if (error is FormatException) return error.message;
-    if (error is BridgeErrorException) {
-      switch (error.code) {
-        case 'bad_passcode':
-          return '配对口令无效或已过期。请在 PC 设置页重新生成配对连接串后再导入。';
-        case 'forbidden':
-          return '这台设备当前只有只读权限，或宿主未开放该命令。';
-        default:
-          return '宿主拒绝了请求：${error.code}';
-      }
-    }
+    if (error is BridgeErrorException) return _describeCode(error.code, error.message);
     if (error is TimeoutException) {
       return '连接超时：请确认手机与 PC 在同一局域网，且 PC 上的 memora 远程桥（lan 档）正在运行。';
     }
@@ -289,6 +476,24 @@ final class BridgeConnectionController extends ChangeNotifier {
       return '证书校验失败：PC 证书已变化；若 PC 换过身份，请重新生成连接串。';
     }
     return '连接失败：$error';
+  }
+
+  /// 宿主错误码 → 用户可读的一句话（错误码枚举真源在宿主 `remoteCommandPolicy`，本层只翻译）
+  String _describeCode(String code, String? message) {
+    switch (code) {
+      case 'bad_passcode':
+        return '配对口令无效或已过期。请在 PC 设置页重新生成配对连接串后再导入。';
+      case 'forbidden':
+        return '这台设备没有这个权限（PC 上可改为「可发送」）。';
+      case 'busy':
+        return 'PC 上这个会话正在生成或等待审批，稍后再发。';
+      case 'stale_phase':
+        return '会话状态刚变化，请在 PC 处理当前审批后再试。';
+      case 'no_session':
+        return '这个会话在 PC 上已不存在（可能被删除），回列表刷新一下。';
+      default:
+        return message == null || message.isEmpty ? '宿主拒绝了请求：$code' : '宿主拒绝了请求：$code（$message）';
+    }
   }
 
   /// 默认设备展示名（宿主设备表里显示；不承担身份判据）。

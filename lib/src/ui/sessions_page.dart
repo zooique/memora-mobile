@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
+import 'session_detail_page.dart';
 
 /// 会话列表页。
 class SessionsPage extends StatefulWidget {
@@ -90,6 +91,18 @@ class _SessionsPageState extends State<SessionsPage> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+            // 进详情 = 手机端的操作面（看轮次 / 发提示词 / 批审批）
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (BuildContext context) => SessionDetailPage(
+                    controller: controller,
+                    sid: session.sessionId,
+                    title: session.title,
+                  ),
+                ),
+              );
+            },
           );
         },
       );

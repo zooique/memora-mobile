@@ -7,6 +7,50 @@
 /// 本文件只做「按既定形状拼帧」——不复制宿主的裁决判据，也不猜字段。
 part of 'frame.dart';
 
+/// 构造一条 `send` 上行命令（手机发提示词）。
+///
+/// 契约真源：宿主 `remoteBridge.parseCommand` 的 `send` 分支——载荷是 `{ text }`，
+/// 空串 / 纯空白按「写坏」处理（宿主会断连），故这里先 fail-fast。
+/// 相位是否允许发（`running` / `confirm-pending` 会被宿主判 `busy`）归宿主裁决，本层不预判。
+SendCommandFrame buildSendCommandFrame({
+  required String rid,
+  required String sid,
+  required String text,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  if (text.trim().isEmpty) throw ArgumentError.value(text, 'text', '不能为空');
+  return SendCommandFrame(rid: rid, sid: sid, text: text);
+}
+
+/// `send` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class SendCommandFrame extends WireFrame {
+  const SendCommandFrame({
+    required this.rid,
+    required this.sid,
+    required this.text,
+  });
+
+  /// 上行请求 id（宿主错误帧按它回执）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 提示词正文（宿主原样交给 `handleInput`，本层不 trim——正文里的空白属用户意图）。
+  final String text;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'send',
+    'p': {'text': text},
+  });
+}
+
 /// 构造一条 `confirm_answer` 上行帧（M3 审批回执）。
 ///
 /// `requestId` 必须来自已解析的 [ConfirmAttentionFrame.requestId]；调用方若传空串，
