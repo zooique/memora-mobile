@@ -118,6 +118,37 @@ SubFrame buildSubFrame({required String sid}) {
   return SubFrame(sid: sid);
 }
 
+/// 新建会话请求帧（跨会话帧，**不带 sid**——sid 正是这次要拿的东西）。
+///
+/// 契约真源：宿主 `remoteBridgeProtocol.parseBridgeFrame` 的 `session_create` 分支
+/// （`rid` 必填；`title` 可省，空串/纯空白按未给）。宿主回 `session_created{rid,sid,title}`
+/// 或 `err{rid,code}`；两类都按 `rid` 配对。
+final class SessionCreateRequestFrame extends WireFrame {
+  const SessionCreateRequestFrame({required this.rid, required this.title});
+
+  /// 上行请求 id（回执与错误帧都按它定址）。
+  final String rid;
+
+  /// 会话标题（null = 让宿主用默认标题）。
+  final String? title;
+
+  String toWireJson() => jsonEncode(<String, Object?>{
+    't': 'session_create',
+    'rid': rid,
+    if (title != null) 'title': title,
+  });
+}
+
+/// 构造一条 `session_create` 上行帧。
+///
+/// `rid` 空串 fail-fast：宿主会把它判坏帧并断连；标题空串归一为「未给」，
+/// 不在手机侧保留一个「空标题」这种假意图。
+SessionCreateRequestFrame buildSessionCreateFrame({required String rid, String? title}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  final String trimmed = (title ?? '').trim();
+  return SessionCreateRequestFrame(rid: rid, title: trimmed.isEmpty ? null : trimmed);
+}
+
 // ─── 下行帧解析（host → phone） ───────────────────────────────────────
 
 /// 握手应答（`t:"hello_ok"`）。
@@ -178,6 +209,7 @@ final class SessionSummary {
     required this.messageCount,
     required this.origin,
     required this.lastOutcome,
+    this.pendingConfirmCount,
   });
 
   /// 从一条 JSON 对象构造；缺 `sessionId` / `title` / `updatedAt` 即抛。
@@ -189,6 +221,7 @@ final class SessionSummary {
       messageCount: _optionalInt(json, 'messageCount'),
       origin: _optionalString(json, 'origin'),
       lastOutcome: _optionalString(json, 'lastOutcome'),
+      pendingConfirmCount: _optionalInt(json, 'pendingConfirmCount'),
     );
   }
 
@@ -209,6 +242,23 @@ final class SessionSummary {
 
   /// 最近一轮结果（`completed` / `interrupted` / `unsettled`；未知值透传）。
   final String? lastOutcome;
+
+  /// 该会话当前待裁决的审批数（0 / 缺省 = 没有待审批）。
+  final int? pendingConfirmCount;
+
+  /// 复制并覆盖待审批数（列表角标随提醒 / 裁决局部更新，不重拉整张列表）。
+  ///
+  /// ⚠️ 本类新增字段时必须同步这里：Dart 没有对象展开式拷贝，漏一行就是静默丢字段
+  /// （不报错、角标照常，只是新字段在局部更新后消失）。
+  SessionSummary withPendingConfirmCount(int? count) => SessionSummary(
+    sessionId: sessionId,
+    title: title,
+    updatedAt: updatedAt,
+    messageCount: messageCount,
+    origin: origin,
+    lastOutcome: lastOutcome,
+    pendingConfirmCount: count,
+  );
 }
 
 /// 会话列表应答（`t:"session_list_ok"`）。
@@ -244,6 +294,37 @@ final class SessionListOkFrame extends WireFrame {
 
   /// 助手会话 id（可能缺省）。
   final String? assistantSid;
+}
+
+/// 新建会话回执（`t:"session_created"`）。
+///
+/// `sid` 由宿主在创建那一刻生成并下发——手机**不得**自造或从列表差分反推：
+/// 身份必须由创建方生产，派生型身份会让「创建」与「首个事件」之间出现无身份窗口。
+/// 三个字段都必填：`rid` 配对本次请求，`sid`/`title` 是宿主实际落成的事实。
+final class SessionCreatedFrame extends WireFrame {
+  const SessionCreatedFrame({
+    required this.rid,
+    required this.sid,
+    required this.title,
+  });
+
+  /// 从 `session_created` 封套构造；缺任一必填字段即抛 [FrameFormatException]。
+  factory SessionCreatedFrame.fromEnvelope(Map<String, Object?> envelope) {
+    return SessionCreatedFrame(
+      rid: _requireString(envelope, 'rid'),
+      sid: _requireString(envelope, 'sid'),
+      title: _requireString(envelope, 'title'),
+    );
+  }
+
+  /// 与上行 `session_create.rid` 同值。
+  final String rid;
+
+  /// 宿主创建出的会话 id（订阅与命令都用它）。
+  final String sid;
+
+  /// 宿主实际写入的展示名（不是手机传入值——手机传的标题可能被宿主规范化）。
+  final String title;
 }
 
 /// 取可选整数字段（缺省或 null = null；类型不符即违规）。

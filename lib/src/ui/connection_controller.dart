@@ -90,6 +90,12 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 会话列表（宿主顺序；已归档与助手会话已剔除）。
   List<SessionSummary> sessions = const <SessionSummary>[];
 
+  /// 助手（宝）会话 id（宿主下发；主页「Memora 宝」入口的唯一来源）
+  ///
+  /// 为什么由宿主给而不是手机推断：宝的 sid 是工作区指针，手机零缓存（方案 §16 口径）；
+  /// 指针为空 = 没有任何助手会话，此时主页不显示宝入口（不造一个点了报错的假入口）。
+  String? assistantSid;
+
   /// 最近一次失败原因（可上屏；成功时清空）。
   String? error;
 
@@ -227,10 +233,50 @@ final class BridgeConnectionController extends ChangeNotifier {
     _notify();
   }
 
+  /// 建会话（手机「＋」的唯一落点）。
+  ///
+  /// 宿主在创建那一刻生成 sid 并回执（身份归上游）；成功后把新会话插到列表头做**即时可见**，
+  /// 下一次刷新列表时由宿主的完整事实覆盖。失败不抛出：原因写进 [error] 并返回 null。
+  ///
+  /// @param title 可选标题（null = 让宿主用默认标题）
+  /// @returns 宿主回执；失败 = null
+  Future<SessionCreatedFrame?> createSession({String? title}) async {
+    final BridgeClient? client = _client;
+    if (client == null) {
+      error = '还没有连上 PC。';
+      _notify();
+      return null;
+    }
+    try {
+      final SessionCreatedFrame created = await client.createSession(title: title);
+      // 手机只能建「用户自助」会话：出生来源恒为 user（与宿主 createSession 缺省同口径），
+      // 因此这里用 user 做分组是事实而非猜测；其余字段给最小的即时值，刷新时被覆盖。
+      sessions = <SessionSummary>[
+        SessionSummary(
+          sessionId: created.sid,
+          title: created.title,
+          updatedAt: DateTime.now().toIso8601String(),
+          messageCount: 0,
+          origin: 'user',
+          lastOutcome: null,
+        ),
+        ...sessions,
+      ];
+      error = null;
+      _notify();
+      return created;
+    } on Object catch (createError) {
+      error = _describeError(createError);
+      _notify();
+      return null;
+    }
+  }
+
   /// 主动断开（只影响本地连接；PC 上的配对关系不变）。
   Future<void> disconnect() async {
     await _closeClient();
     sessions = const <SessionSummary>[];
+    assistantSid = null;
     status = BridgeConnectionStatus.idle;
     _notify();
   }
@@ -309,6 +355,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       // 宿主裁决后推快照 / 相位；本端先移除这张卡，等后续帧确认
       view.attention.removeWhere((item) => item.requestId == requestId);
       view.error = null;
+      if (view.attention.isEmpty) _setPendingCount(view.sid, 0);
     } on Object catch (answerError) {
       view.error = _describeError(answerError);
     }
@@ -321,6 +368,7 @@ final class BridgeConnectionController extends ChangeNotifier {
     await store?.clear();
     profile = null;
     sessions = const <SessionSummary>[];
+    assistantSid = null;
     status = BridgeConnectionStatus.idle;
     error = null;
     notice = null;
@@ -376,6 +424,18 @@ final class BridgeConnectionController extends ChangeNotifier {
         .where((SessionSummary item) => !archived.contains(item.sessionId))
         .where((SessionSummary item) => item.sessionId != list.assistantSid)
         .toList(growable: false);
+    assistantSid = list.assistantSid;
+  }
+
+  /// 局部更新某会话的待审批数（提醒到达 / 裁决完成时用；不重拉整张列表）。
+  void _setPendingCount(String sid, int count) {
+    bool changed = false;
+    sessions = sessions.map((SessionSummary item) {
+      if (item.sessionId != sid) return item;
+      changed = true;
+      return item.withPendingConfirmCount(count > 0 ? count : null);
+    }).toList(growable: false);
+    if (changed) _notify();
   }
 
   /// 关闭现有连接（幂等；失败不打断新连接流程）。
@@ -395,8 +455,21 @@ final class BridgeConnectionController extends ChangeNotifier {
     }
   }
 
-  /// 帧旁听：只处理「属于当前打开会话」的下行事实；其余（列表等）由各自请求消费。
+  /// 帧旁听：先更新「跨会话」事实（列表角标），再处理当前打开会话的细节。
+  ///
+  /// 为什么要分两层：待审批角标属于主页（可能没有任何会话被打开），若和详情页逻辑
+  /// 挤在同一个 `activeView == null` 早退里，主页的角标永远不会亮。
   void _onFrame(WireFrame frame) {
+    // ── 跨会话：待审批数（主页角标的唯一更新点）──
+    switch (frame) {
+      case ConfirmAttentionFrame attention:
+        _setPendingCount(attention.sid, 1);
+      case StatusDeltaFrame status when status.phase != 'confirm-pending':
+        // 相位离开待审批 ⇒ 该项已裁决 / 已失效（与宿主同一判据，不自己猜 requestId）
+        _setPendingCount(status.sid, 0);
+      default:
+        break;
+    }
     final SessionView? view = activeView;
     if (view == null) return;
     switch (frame) {

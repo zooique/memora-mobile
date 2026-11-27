@@ -108,6 +108,29 @@ void main() {
   _check('hello 上行含 phoneFp', helloUp.toWireJson().contains('"phoneFp":"AB12"'));
   _check('sub 上行帧', buildSubFrame(sid: 's-1').toWireJson() == '{"t":"sub","sid":"s-1"}');
 
+  // ③d 手机直接新建会话：上行 rid 必填 / 空标题归一；下行三字段必填（不得静默降级成空 sid）
+  final createUp = buildSessionCreateFrame(rid: 'c-1');
+  _check('session_create 上行无 title 键', !createUp.toWireJson().contains('title'));
+  _check(
+    'session_create 空标题归一为未给',
+    buildSessionCreateFrame(rid: 'c-2', title: '   ').title == null,
+  );
+  final created = parseFrame(
+    '{"t":"session_created","ch":"ctl","rid":"c-1","sid":"2026-11-28-sx","title":"新会话"}',
+  );
+  _check('session_created 解析为 SessionCreatedFrame', created is SessionCreatedFrame);
+  if (created is SessionCreatedFrame) {
+    _check('session_created 三字段', created.rid == 'c-1' &&
+        created.sid == '2026-11-28-sx' && created.title == '新会话');
+  }
+  var missingSidThrew = false;
+  try {
+    parseFrame('{"t":"session_created","ch":"ctl","rid":"c-1","title":"x"}');
+  } on FrameFormatException {
+    missingSidThrew = true;
+  }
+  _check('session_created 缺 sid 即抛（不静默降级）', missingSidThrew);
+
   // ④ delta：消费 §6.4.1 三类判别联合（宿主三个唯一构造点），其余 kind 透传
   const statusDeltaJson =
       '{"t":"evt","ch":"events","sid":"s-1","seq":41,"kind":"delta",'

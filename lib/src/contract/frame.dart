@@ -3,12 +3,12 @@
 /// 契约真源（按优先级）：
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
-///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 错误码 / 层级约定）。
+///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（21 条封套 / 错误码 / 层级约定）。
 /// 本文件消费：`evt(kind=snapshot)`、`evt(kind=delta)` 三类
 /// （`status` / `append_text` / `process_event`）、`err`、`attention(kind=confirm)`
 /// （M3 审批提醒，取 `requestId` 供回执定址）、`resume_ok`（水位可补）、
-/// `reset_required`（水位不可补，须重拉快照）、`hello_ok` 与 `session_list_ok`
-/// （握手与会话列表，见 `handshake.dart`）。
+/// `reset_required`（水位不可补，须重拉快照）、`hello_ok`、`session_list_ok`
+/// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
 /// 三类 `delta.p.kind` 的载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
 /// `process_event` 只校验 `ProcessEvent` 各变体共有的四字段，具体 `type` 载荷原样透传，
@@ -87,6 +87,8 @@ WireFrame parseFrame(String rawJson) {
       return HelloOkFrame.fromEnvelope(decoded);
     case 'session_list_ok':
       return SessionListOkFrame.fromEnvelope(decoded);
+    case 'session_created':
+      return SessionCreatedFrame.fromEnvelope(decoded);
     case 'attention':
       // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
       final kind = decoded['kind'];

@@ -1,11 +1,12 @@
-/// memora 手机端 · App 外壳（主题 + 导航 + 连接态归属）
+/// memora 手机端 · App 外壳（主题 + 单主页导航 + 连接态归属）
 ///
-/// 边界：这里只装配「主题」「两个 tab 的导航」与**唯一一份**连接控制器。
-/// 会话数据、帧解析、网络、连接状态各有真源（`lib/src/contract/`、`lib/src/transport/`、
-/// `lib/src/ui/connection_controller.dart`），本文件不复制它们，也不替它们做判断。
+/// 导航形态（2026-11-28 拍板，仿 Trae 手机端）：**单主页聚合，不用底部 tabbar**。
+///   - 主页 = 宝入口 + 会话列表（按来源分「我的会话 / 宝派发的会话」）+ 状态条；
+///   - 设置页是路由，不进主页主体；
+///   - 宝对话与工作会话共用同一个详情页（只是 sid 不同）——一个视图，两个目的地。
 ///
-/// 控制器为什么挂在壳上：设置页负责导入 / 重连，会话页负责展示列表——两页必须看同一份
-/// 「当前连上没、有哪些会话」。挂在某个页面的 State 里，另一页就只能拿快照。
+/// 边界：这里只装配主题、控制器与路由；会话数据 / 帧解析 / 网络 / 连接状态各有真源
+/// （`lib/src/contract/`、`lib/src/transport/`、`lib/src/ui/connection_controller.dart`）。
 library;
 
 import 'dart:async';
@@ -14,14 +15,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../transport/pairing_profile.dart';
 import 'connection_controller.dart';
-import 'sessions_page.dart';
+import 'home_page.dart';
 import 'settings_page.dart';
 
-/// App 根组件：主题 + 首页壳。
+/// App 根组件：主题 + 首页。
 class MemoraMobileApp extends StatelessWidget {
   /// 构造根组件。
   ///
-  /// @param controller    外部注入的连接控制器（测试 / 复用；缺省由壳自建）
+  /// @param controller    外部注入的连接控制器（测试 / 复用；缺省由首页自建）
   /// @param profileStore  档案存储（缺省 = 无持久化，测试与未接入私有目录的平台不会碰盘）
   const MemoraMobileApp({super.key, this.controller, this.profileStore});
 
@@ -42,18 +43,15 @@ class MemoraMobileApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4C6FFF)),
         useMaterial3: true,
       ),
-      home: HomeShell(controller: controller, profileStore: profileStore),
+      home: HomePage(controller: controller, profileStore: profileStore),
     );
   }
 }
 
-/// 双 tab 导航壳：会话 / 设置。
-///
-/// 用 StatefulWidget 而非状态管理库：本页唯一状态是「当前选中哪个 tab」与「连接控制器生命周期」，
-/// 为它们引入第三方库违反本仓零第三方依赖口径。
-class HomeShell extends StatefulWidget {
-  /// 构造导航壳。
-  const HomeShell({super.key, this.controller, this.profileStore});
+/// 首页壳：持有连接控制器与设置页路由（设置页需要控制器，故由本页统一创建 / 释放）。
+class HomePage extends StatefulWidget {
+  /// 构造首页壳。
+  const HomePage({super.key, this.controller, this.profileStore});
 
   /// 连接控制器（可选注入）。
   final BridgeConnectionController? controller;
@@ -62,14 +60,11 @@ class HomeShell extends StatefulWidget {
   final PairingProfileStore? profileStore;
 
   @override
-  State<HomeShell> createState() => _HomeShellState();
+  State<HomePage> createState() => _HomePageState();
 }
 
-/// [HomeShell] 的状态：tab 下标 + 连接控制器。
-class _HomeShellState extends State<HomeShell> {
-  /// 当前选中的 tab 下标：0 = 会话，1 = 设置。
-  int _selectedIndex = 0;
-
+/// [HomePage] 的状态：控制器生命周期 + 设置页路由。
+class _HomePageState extends State<HomePage> {
   /// 连接控制器（注入则复用，否则自建；自建的那份由本页负责 dispose）。
   late final BridgeConnectionController _controller;
   late final bool _ownsController;
@@ -91,34 +86,15 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      // IndexedStack 保留另一页的状态（切走再切回不重建），
-      // 连接态挂在控制器上，切换 tab 不会丢连接。
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: <Widget>[
-          SessionsPage(controller: _controller),
-          SettingsPage(controller: _controller),
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _selectedIndex,
-        onDestinationSelected: (int index) {
-          setState(() => _selectedIndex = index);
-        },
-        destinations: const <NavigationDestination>[
-          NavigationDestination(
-            icon: Icon(Icons.forum_outlined),
-            selectedIcon: Icon(Icons.forum),
-            label: '会话',
+    return HomeView(
+      controller: _controller,
+      onOpenSettings: () {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (BuildContext context) => SettingsPage(controller: _controller),
           ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: '设置',
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }

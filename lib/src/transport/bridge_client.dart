@@ -200,6 +200,27 @@ final class BridgeClient {
     return result as SessionListOkFrame;
   }
 
+  /// 新建一个会话（手机「＋」）。
+  ///
+  /// 宿主在创建那一刻生成 `sid` 并随 `session_created` 下发；本方法只按 `rid` 配对回执，
+  /// **不**在手机侧生成 id、也不从会话列表差分反推（身份归上游）。
+  ///
+  /// @throws BridgeErrorException 宿主拒绝（如设备档位只读 / 建会话失败，码 `forbidden`）
+  Future<SessionCreatedFrame> createSession({String? title}) async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is SessionCreatedFrame && frame.rid == rid) ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildSessionCreateFrame(rid: rid, title: title).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as SessionCreatedFrame;
+  }
+
   /// 订阅某会话并返回宿主立即推送的第一帧快照。
   ///
   /// 宿主 `handleSub` 命中会话即同步推一次快照（`seq` 恒 0），故这里等到的就是
