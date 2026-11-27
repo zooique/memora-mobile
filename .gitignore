@@ -3,5 +3,22 @@
 build/
 .packages
 
+# Flutter 构建与工具产物
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Flutter 各平台生成的临时目录（windows/flutter/ephemeral 等由 flutter 自己管理）
+windows/flutter/ephemeral/
+
+# Android / iOS 平台目录生成产物（平台目录尚未加入，先占位避免将来误提交）
+android/.gradle/
+android/local.properties
+ios/Pods/
+ios/.symlinks/
+
+# IDE 配置（跨机器不一致，不入仓）
+.idea/
+*.iml
+
 # 冒烟用自签证书（含私钥）：只在本机生成，绝不入仓
 tool/dev/certs/

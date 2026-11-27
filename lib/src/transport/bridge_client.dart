@@ -1,0 +1,289 @@
+/// 远程桥 WebSocket 客户端（手机 → PC）
+///
+/// 职责只有三件：**建连（复用 mTLS 固定）→ 发握手 / 订阅帧 → 把下行文本交给 [parseFrame]**。
+/// 帧形状与语义都不在这里定义：构造用 `handshake.dart` / `command.dart`，
+/// 解析用 `frame.dart`，契约真源在主仓宿主（见 `.trae/rules/contract-source.md`）。
+///
+/// 安全模型：TLS 配置完全复用 [PinnedTlsClient.createHttpClient]（客户端证书 + 服务端 DER 等值固定），
+/// 本文件不另建 `SecurityContext`——两份 TLS 配置必然漂移，且漂移只会在真机上暴露。
+///
+/// 本轮边界（写清楚，避免被读成「链路已完成」）：
+///   - 不做断线重连、不做 `resume` 水位恢复；
+///   - 不发任何写命令（`answer` / `confirm_answer` 等仍在契约层，尚未接本客户端）；
+///   - `phoneFp` 由调用方提供（联调期由主仓开发夹具从客户端证书 DER 计算并打印）。
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../contract/frame.dart';
+import 'pinned_tls_client.dart';
+
+/// 宿主以 `err` 帧拒绝了本次请求或握手。
+final class BridgeErrorException implements Exception {
+  const BridgeErrorException({
+    required this.phase,
+    required this.code,
+    required this.message,
+  });
+
+  /// 出错阶段：`handshake`（hello 被拒）或 `request`（会话列表等被拒）。
+  final String phase;
+
+  /// 宿主固定错误码（如 `bad_passcode` / `forbidden` / `no_session`）。
+  final String code;
+
+  /// 宿主附带的说明（可能缺省）。
+  final String? message;
+
+  @override
+  String toString() =>
+      'BridgeErrorException($phase, $code${message == null ? '' : ', $message'})';
+}
+
+/// 单帧等待上限（超过即判定链路异常，避免 await 永久挂起）。
+const Duration _frameTimeout = Duration(seconds: 15);
+
+/// 远程桥客户端（一个实例 = 一条连接）。
+final class BridgeClient {
+  /// 构造客户端。
+  ///
+  /// [pinned] 决定 TLS 证书与 DER 固定；[phoneFp] 必须是手机证书 DER 的
+  /// SHA-256（全大写 hex）——宿主会与 TLS 层拿到的指纹逐字比对，不一致直接断开。
+  BridgeClient({
+    required this.host,
+    required this.port,
+    required this.pinned,
+    required this.deviceId,
+    required this.phoneFp,
+    this.passcode,
+  }) {
+    if (host.isEmpty) throw ArgumentError.value(host, 'host', '不能为空');
+    if (port <= 0 || port > 65535) throw ArgumentError.value(port, 'port', '必须在 1..65535');
+    if (deviceId.isEmpty) throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
+    if (phoneFp.isEmpty) throw ArgumentError.value(phoneFp, 'phoneFp', '不能为空');
+  }
+
+  /// 宿主地址（IP 或主机名）。
+  final String host;
+
+  /// 宿主桥端口。
+  final int port;
+
+  /// mTLS 固定客户端（证书与 DER 固定的唯一来源）。
+  final PinnedTlsClient pinned;
+
+  /// 设备展示名（宿主记入设备表，不作身份判据）。
+  final String deviceId;
+
+  /// 手机证书 DER 的 SHA-256（全大写 hex）。
+  final String phoneFp;
+
+  /// 一次性配对口令；已配对设备可省略。
+  final String? passcode;
+
+  /// 下行帧流（广播）。等待中的请求也会消费同一条流，故它只适合「旁听」，
+  /// 不能拿它当唯一消费面来做请求-应答配对。
+  Stream<WireFrame> get frames => _frames.stream;
+
+  /// 握手应答（[open] 成功后非 null）。
+  HelloOkFrame? get helloOk => _helloOk;
+
+  /// WS 连接。
+  WebSocket? _socket;
+
+  /// TLS HTTP 客户端（WS 升级与后续连接复用同一份配置）。
+  HttpClient? _httpClient;
+
+  /// 订阅句柄（close 时取消）。
+  StreamSubscription<dynamic>? _subscription;
+
+  /// 下行帧广播控制器。
+  final StreamController<WireFrame> _frames = StreamController<WireFrame>.broadcast();
+
+  /// 握手应答缓存。
+  HelloOkFrame? _helloOk;
+
+  /// 是否已关闭（close 幂等判据）。
+  bool _closed = false;
+
+  /// 建立连接并完成 hello 握手。
+  ///
+  /// @returns 宿主 `hello_ok` 帧
+  /// @throws BridgeErrorException 宿主以 `err` 拒绝握手
+  /// @throws TimeoutException 宿主在超时内未应答
+  Future<HelloOkFrame> open() async {
+    if (_closed) throw StateError('BridgeClient 已关闭');
+    if (_socket != null) throw StateError('BridgeClient 已连接');
+    final HttpClient client = pinned.createHttpClient();
+    _httpClient = client;
+    final WebSocket socket = await WebSocket.connect(
+      'wss://$host:$port/',
+      customClient: client,
+    );
+    // 建连期间被 close() 掉：立即释放，不让「已关闭的客户端」持有一条活连接
+    if (_closed) {
+      await socket.close();
+      client.close(force: true);
+      throw StateError('BridgeClient 在连接过程中被关闭');
+    }
+    _socket = socket;
+    _subscription = socket.listen(
+      _onRaw,
+      onError: (Object error, StackTrace stackTrace) => _fail(error),
+      onDone: _onDone,
+      cancelOnError: false,
+    );
+
+    // 先挂等待再发帧：宿主对合法 hello 的应答可能在任何时刻到达，
+    // 「先发后等」会把已到达的帧丢进广播流（无订阅者时即丢失）。
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) => frame is HelloOkFrame || frame is ErrFrame,
+    );
+    _send(buildHelloFrame(
+      deviceId: deviceId,
+      nonce: 'nonce-${DateTime.now().microsecondsSinceEpoch}',
+      phoneFp: phoneFp,
+      passcode: passcode,
+    ).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'handshake', code: result.code, message: result.msg);
+    }
+    _helloOk = result as HelloOkFrame;
+    return _helloOk!;
+  }
+
+  /// 请求会话列表。
+  Future<SessionListOkFrame> requestSessionList() async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          frame is SessionListOkFrame ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildSessionListFrame(rid: rid).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as SessionListOkFrame;
+  }
+
+  /// 订阅某会话并返回宿主立即推送的第一帧快照。
+  ///
+  /// 宿主 `handleSub` 命中会话即同步推一次快照（`seq` 恒 0），故这里等到的就是
+  /// 「当前状态」，不含增量与水位语义。
+  Future<SnapshotFrame> subscribe(String sid) async {
+    if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is SnapshotFrame && frame.sid == sid) ||
+          (frame is ErrFrame && frame.sid == sid),
+    );
+    _send(buildSubFrame(sid: sid).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as SnapshotFrame;
+  }
+
+  /// 发送一帧原始 JSON 文本（只给已由契约层构造出的帧用）。
+  void sendRaw(String jsonText) => _send(jsonText);
+
+  /// 关闭连接（幂等）。
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await _subscription?.cancel();
+    _subscription = null;
+    final WebSocket? socket = _socket;
+    _socket = null;
+    if (socket != null) {
+      try {
+        await socket.close();
+      } on Object {
+        // 关闭失败不影响资源释放：下面仍会强制关掉 HttpClient
+      }
+    }
+    _httpClient?.close(force: true);
+    _httpClient = null;
+    if (!_frames.isClosed) await _frames.close();
+  }
+
+  /// 上行序号（仅用来给 rid 生成唯一值；不承担水位语义）。
+  int _ridSeq = 0;
+
+  /// 生成下一个请求 id。
+  String _nextRid() => 'mb-${DateTime.now().microsecondsSinceEpoch}-${_ridSeq++}';
+
+  /// 发送一帧文本；未连接即抛（避免「发出去没人收」的静默失败）。
+  void _send(String jsonText) {
+    final WebSocket? socket = _socket;
+    if (socket == null) throw StateError('尚未连接');
+    socket.add(jsonText);
+  }
+
+  /// 等一个满足条件的帧；超时即抛（不把「没回」当成功）。
+  ///
+  /// 用「手动订阅 + 定时器」而不是 `stream.where(...).first.timeout(...)`：
+  /// 后者的超时**不会取消**底层订阅，超时后仍留一个监听器等下一帧（长连接里是慢性泄漏）。
+  Future<WireFrame> _awaitFrame(bool Function(WireFrame) matches) {
+    final Object? fatal = _fatalError;
+    if (fatal != null) return Future<WireFrame>.error(fatal);
+    final Completer<WireFrame> completer = Completer<WireFrame>();
+    late final StreamSubscription<WireFrame> subscription;
+    Timer? timer;
+    subscription = _frames.stream.listen(
+      (WireFrame frame) {
+        if (!completer.isCompleted && matches(frame)) completer.complete(frame);
+      },
+      onError: (Object error) {
+        if (!completer.isCompleted) completer.completeError(error);
+      },
+    );
+    timer = Timer(_frameTimeout, () {
+      if (!completer.isCompleted) {
+        completer.completeError(TimeoutException('等待宿主帧超时（$_frameTimeout）'));
+      }
+    });
+    unawaited(completer.future.whenComplete(() {
+      timer?.cancel();
+      unawaited(subscription.cancel());
+    }));
+    return completer.future;
+  }
+
+  /// 收到一帧原文：解析后广播；解析失败按契约违规报错，不静默丢弃。
+  void _onRaw(dynamic raw) {
+    final String text = raw is String ? raw : utf8.decode(raw as List<int>);
+    try {
+      final WireFrame frame = parseFrame(text);
+      if (_frames.isClosed) return;
+      _frames.add(frame);
+    } on FrameFormatException catch (error) {
+      _fail(error);
+    }
+  }
+
+  /// 首条致命错误（解析失败 / 连接错误）；一旦置位，后续请求立刻失败而不是各自超时。
+  Object? _fatalError;
+
+  /// 把错误送进帧流，让所有在等的请求立刻失败（而不是各自超时）。
+  void _fail(Object error) {
+    _fatalError ??= error;
+    if (_frames.isClosed) return;
+    _frames.addError(error);
+  }
+
+  /// 连接结束：关闭帧流，避免等待者挂死。
+  void _onDone() {
+    // 连接已断是终态：后续请求应立刻失败，而不是各自等满 15s 超时
+    _fatalError ??= const SocketException('桥连接已关闭');
+    if (!_closed && !_frames.isClosed) {
+      _frames.addError(_fatalError!);
+    }
+  }
+}

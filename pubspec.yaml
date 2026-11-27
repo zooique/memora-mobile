@@ -9,5 +9,23 @@ publish_to: none
 version: 0.1.0
 
 environment:
-  # 便携 Dart 3.14.1 满足该约束；本轮刻意零依赖，保证 `dart pub get --offline` 可跑
+  # Flutter 3.50.1 自带 Dart 3.14.0，满足 `^3.9.0`；抬高它会平白提高门槛。
   sdk: ^3.9.0
+
+dependencies:
+  # 2026-11-27 起本仓从「纯 Dart 库」长成 Flutter app，因此新增 Flutter 依赖。
+  flutter:
+    sdk: flutter
+  # Flutter 3.47 起 `package:flutter/material.dart` 被标记 deprecated，
+  # 官方把 Material 组件拆成独立包 `material_ui`（publisher = flutter.dev，非第三方）。
+  # 跟随官方迁移方向，不再 import 已废弃的 flutter/material.dart。
+  material_ui: ^1.1.0
+
+dev_dependencies:
+  # 单元/组件测试用；同样是 SDK 内置，不额外拉第三方。
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  # Material 图标字体随包打包（UI 用到 Icons.* 时必须开启）。
+  uses-material-design: true

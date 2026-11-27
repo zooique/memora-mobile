@@ -57,16 +57,56 @@ void main() {
     _check('err.msg 可缺省', error.msg == null);
   }
 
-  // ③ 未知封套透传（不是丢弃、不是抛错）
+  // ③ 未消费封套透传（不是丢弃、不是抛错）
+  //    样本用 `host_state`（profile 3 才会下发，本切片不消费）。
+  //    ⚠️ 不要再用 `hello_ok` 当未知样本——它自 2026-11-27 起已被消费（见 §③b）。
+  const hostStateJson =
+      '{"t":"host_state","ch":"ctl","status":"starting"}';
+  final unknown = parseFrame(hostStateJson);
+  _check('未消费封套 → UnknownFrame', unknown is UnknownFrame);
+  if (unknown is UnknownFrame) {
+    _check('保留原始 t', unknown.type == 'host_state');
+    _check('保留原始帧', unknown.raw['status'] == 'starting');
+  }
+
+  // ③b 握手与会话列表：手机建连链路的唯一两条下行应答
   const helloOkJson =
       '{"t":"hello_ok","ch":"ctl","serverTime":1764000000,"pcId":"pc-1",'
-      '"caps":["snapshot_v1"],"limits":{"maxFrame":1048576,"credit":8}}';
-  final unknown = parseFrame(helloOkJson);
-  _check('未知封套 → UnknownFrame', unknown is UnknownFrame);
-  if (unknown is UnknownFrame) {
-    _check('保留原始 t', unknown.type == 'hello_ok');
-    _check('保留原始帧', unknown.raw['pcId'] == 'pc-1');
+      '"caps":["process_events"],"limits":{"maxFrame":1048576,"credit":0},'
+      '"assistantSid":"assist-1"}';
+  final helloOk = parseFrame(helloOkJson);
+  _check('hello_ok 解析为 HelloOkFrame', helloOk is HelloOkFrame);
+  if (helloOk is HelloOkFrame) {
+    _check('hello_ok.pcId', helloOk.pcId == 'pc-1');
+    _check('hello_ok.caps', helloOk.caps.length == 1 && helloOk.caps.first == 'process_events');
+    _check('hello_ok.limits 拆出 maxFrame', helloOk.maxFrame == 1048576);
+    _check('hello_ok.assistantSid', helloOk.assistantSid == 'assist-1');
   }
+
+  const sessionListOkJson =
+      '{"t":"session_list_ok","ch":"ctl","sessions":[{"sessionId":"s-1",'
+      '"title":"标题","updatedAt":"2026-11-27T00:00:00Z","messageCount":2,'
+      '"origin":"user","lastOutcome":"completed"}],"archivedIds":["s-0"]}';
+  final sessionListOk = parseFrame(sessionListOkJson);
+  _check('session_list_ok 解析为 SessionListOkFrame', sessionListOk is SessionListOkFrame);
+  if (sessionListOk is SessionListOkFrame) {
+    _check('session_list_ok 会话数', sessionListOk.sessions.length == 1);
+    _check('会话摘要字段', sessionListOk.sessions.first.sessionId == 's-1' &&
+        sessionListOk.sessions.first.messageCount == 2);
+    _check('archivedIds', sessionListOk.archivedIds.length == 1);
+    _check('assistantSid 可缺省', sessionListOk.assistantSid == null);
+  }
+
+  // ③c 上行握手帧：直连口令 ⇒ mode=direct，且 phoneFp 原样进帧
+  final helloUp = buildHelloFrame(
+    deviceId: 'd-1',
+    nonce: 'n-1',
+    phoneFp: 'AB12',
+    passcode: '12345678',
+  );
+  _check('hello 上行 mode=direct', helloUp.mode == 'direct' && helloUp.pid == '12345678');
+  _check('hello 上行含 phoneFp', helloUp.toWireJson().contains('"phoneFp":"AB12"'));
+  _check('sub 上行帧', buildSubFrame(sid: 's-1').toWireJson() == '{"t":"sub","sid":"s-1"}');
 
   // ④ delta：消费 §6.4.1 三类判别联合（宿主三个唯一构造点），其余 kind 透传
   const statusDeltaJson =

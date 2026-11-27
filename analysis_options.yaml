@@ -1,8 +1,12 @@
-# 本仓零依赖（见 pubspec.yaml），因此不 include 任何 lints 预设
-# （`package:lints` 无法在离线环境解析）。
+# 依赖口径：只依赖 Flutter SDK（见 pubspec.yaml），不引第三方 lint 预设。
+# 刻意不 include 任何 lints 预设（`package:flutter_lints` / `package:lints` 都会引入
+# 第三方依赖；本仓保持「除 Flutter SDK 外零依赖」）。
 # 命名规范由仓库约定保证：常量 CONSTANT_CASE、类 UpperCamel、变量 lowerCamel、
 # 文件 snake_case。因此这里不启用 `constant_identifier_names`。
 analyzer:
+  exclude:
+    - build/**
+    - windows/**
   language:
     strict-casts: true
     strict-raw-types: true

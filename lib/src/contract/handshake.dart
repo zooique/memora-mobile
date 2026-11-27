@@ -1,0 +1,255 @@
+/// 握手与会话列表帧（上行构造 + 下行解析）
+///
+/// 契约真源（按优先级）：
+///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridgeProtocol.ts`
+///      的 `HelloFrame` / `SessionListFrame` / `HelloOkFrame` / `SessionListOkFrame`
+///      与 `remoteBridge.handleHello` / `handleSessionList`；
+///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6.2（hello / hello_ok 字段）与 §6.3（会话列表子集）。
+/// 本文件只做「按既定形状拼帧 / 取字段」——不复制宿主的裁决判据，也不猜字段。
+///
+/// 边界：
+///   - 上行只构造握手期最小帧（hello / session_list / sub）；写命令仍归 `command.dart`；
+///   - 下行只解析本切片消费的两条（hello_ok / session_list_ok），其余封套继续走 [UnknownFrame]；
+///   - `session_summary` 的 `origin` / `lastOutcome` 按**原始字符串**透传，不做枚举收窄——
+///     宿主将来新增取值时，手机应继续渲染而不是整帧解析失败。
+part of 'frame.dart';
+
+// ─── 上行帧构造（phone → host） ───────────────────────────────────────
+
+/// 握手帧（连接后第一帧，宿主在此之前只受理 hello）。
+final class HelloFrame extends WireFrame {
+  const HelloFrame({
+    required this.deviceId,
+    required this.nonce,
+    required this.phoneFp,
+    required this.mode,
+    required this.pid,
+  });
+
+  /// 设备展示名（宿主记入设备表 `name` 字段；不是身份判据）。
+  final String deviceId;
+
+  /// 一次性随机串（宿主只要求非空，不做重放校验）。
+  final String nonce;
+
+  /// 手机证书 DER 的 SHA-256（全大写 hex）——宿主会与 TLS 证书指纹逐字比对。
+  final String phoneFp;
+
+  /// 连接模式：null = 回环档；`direct` / `tunnel` = 直连 / 隧道档（须带 [pid]）。
+  final String? mode;
+
+  /// 一次性配对口令（仅未配对时宿主会校验；已配对连接可省）。
+  final String? pid;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode(<String, Object?>{
+    't': 'hello',
+    'v': 1,
+    'deviceId': deviceId,
+    'nonce': nonce,
+    'phoneFp': phoneFp,
+    if (mode != null) 'mode': mode,
+    if (pid != null) 'pid': pid,
+  });
+}
+
+/// 构造一条 `hello` 上行帧。
+///
+/// [passcode] 非空时按方案 §5.3 视为直连档（`mode: 'direct'`）；调用方可显式覆盖 [mode]。
+/// 空串一律 fail-fast：宿主把空 `deviceId` / `phoneFp` 判为坏帧并断连，
+/// 错误应在手机侧暴露，而不是变成线上「连上又立刻断」。
+HelloFrame buildHelloFrame({
+  required String deviceId,
+  required String nonce,
+  required String phoneFp,
+  String? passcode,
+  String? mode,
+}) {
+  if (deviceId.isEmpty) throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
+  if (nonce.isEmpty) throw ArgumentError.value(nonce, 'nonce', '不能为空');
+  if (phoneFp.isEmpty) throw ArgumentError.value(phoneFp, 'phoneFp', '不能为空');
+  if (passcode != null && passcode.isEmpty) {
+    throw ArgumentError.value(passcode, 'passcode', '不能为空串');
+  }
+  final String? effectiveMode = mode ?? (passcode == null ? null : 'direct');
+  return HelloFrame(
+    deviceId: deviceId,
+    nonce: nonce,
+    phoneFp: phoneFp,
+    mode: effectiveMode,
+    pid: passcode,
+  );
+}
+
+/// 会话列表请求帧（跨会话帧，**不带 sid**）。
+final class SessionListRequestFrame extends WireFrame {
+  const SessionListRequestFrame({required this.rid});
+
+  /// 上行请求 id；宿主错误帧按它定址（可省）。
+  final String? rid;
+
+  String toWireJson() => jsonEncode(<String, Object?>{
+    't': 'session_list',
+    if (rid != null) 'rid': rid,
+  });
+}
+
+/// 构造一条 `session_list` 上行帧。
+SessionListRequestFrame buildSessionListFrame({String? rid}) {
+  if (rid != null && rid.isEmpty) {
+    throw ArgumentError.value(rid, 'rid', '不能为空串');
+  }
+  return SessionListRequestFrame(rid: rid);
+}
+
+/// 订阅帧（订阅后宿主立即推一帧 `evt{kind:'snapshot'}`）。
+final class SubFrame extends WireFrame {
+  const SubFrame({required this.sid});
+
+  /// 会话定址。
+  final String sid;
+
+  String toWireJson() => jsonEncode(<String, Object?>{'t': 'sub', 'sid': sid});
+}
+
+/// 构造一条 `sub` 上行帧。
+SubFrame buildSubFrame({required String sid}) {
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  return SubFrame(sid: sid);
+}
+
+// ─── 下行帧解析（host → phone） ───────────────────────────────────────
+
+/// 握手应答（`t:"hello_ok"`）。
+///
+/// `caps` 是 PC **单向声明**（无上行协商）；`limits.maxFrame` 是单帧上限，
+/// `limits.credit` 在 profile 2 恒 0（无背压）。
+final class HelloOkFrame extends WireFrame {
+  const HelloOkFrame({
+    required this.serverTime,
+    required this.pcId,
+    required this.caps,
+    required this.maxFrame,
+    required this.credit,
+    required this.assistantSid,
+  });
+
+  /// 从 `hello_ok` 封套构造；缺必填字段即抛 [FrameFormatException]。
+  factory HelloOkFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final Map<String, Object?> limits = _requireMap(envelope, 'limits');
+    return HelloOkFrame(
+      serverTime: _requireInt(envelope, 'serverTime'),
+      pcId: _requireString(envelope, 'pcId'),
+      caps: _requireStringList(envelope, 'caps'),
+      maxFrame: _requireInt(limits, 'maxFrame'),
+      credit: _requireInt(limits, 'credit'),
+      assistantSid: _optionalString(envelope, 'assistantSid'),
+    );
+  }
+
+  /// PC 当前时刻（epoch ms；手机只在需要校时/排查时使用）。
+  final int serverTime;
+
+  /// PC 稳定标识（多窗口区分用）。
+  final String pcId;
+
+  /// PC 下行能力声明（唯一已知取值 `process_events`；手机不得据此推断权限档）。
+  final List<String> caps;
+
+  /// 单帧字节上限。
+  final int maxFrame;
+
+  /// 背压 credit（profile 2 恒 0 = 不启用）。
+  final int credit;
+
+  /// 助手会话 id（宿主按工作区指针下发；可能缺省）。
+  final String? assistantSid;
+}
+
+/// 会话摘要（宿主 `session_list_ok.sessions` 的一行）。
+///
+/// 与宿主 `BridgeSessionSummary` 同形；`origin` / `lastOutcome` 保持原始字符串
+/// （宿主可新增取值，手机不做封闭枚举）。
+final class SessionSummary {
+  const SessionSummary({
+    required this.sessionId,
+    required this.title,
+    required this.updatedAt,
+    required this.messageCount,
+    required this.origin,
+    required this.lastOutcome,
+  });
+
+  /// 从一条 JSON 对象构造；缺 `sessionId` / `title` / `updatedAt` 即抛。
+  factory SessionSummary.fromJson(Map<String, Object?> json) {
+    return SessionSummary(
+      sessionId: _requireString(json, 'sessionId'),
+      title: _requireString(json, 'title'),
+      updatedAt: _requireString(json, 'updatedAt'),
+      messageCount: _optionalInt(json, 'messageCount'),
+      origin: _optionalString(json, 'origin'),
+      lastOutcome: _optionalString(json, 'lastOutcome'),
+    );
+  }
+
+  /// 会话定址（订阅与命令都用它）。
+  final String sessionId;
+
+  /// 会话标题。
+  final String title;
+
+  /// 最近更新时间（ISO 字符串，宿主原样给出）。
+  final String updatedAt;
+
+  /// 消息条数（宿主可能省略）。
+  final int? messageCount;
+
+  /// 来源标记（`user` / `hosted`；未知值透传）。
+  final String? origin;
+
+  /// 最近一轮结果（`completed` / `interrupted` / `unsettled`；未知值透传）。
+  final String? lastOutcome;
+}
+
+/// 会话列表应答（`t:"session_list_ok"`）。
+final class SessionListOkFrame extends WireFrame {
+  const SessionListOkFrame({
+    required this.sessions,
+    required this.archivedIds,
+    required this.assistantSid,
+  });
+
+  /// 从 `session_list_ok` 封套构造；`sessions` 元素不是对象即抛。
+  factory SessionListOkFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final List<Object?> raw = _requireList(envelope, 'sessions');
+    final List<SessionSummary> sessions = <SessionSummary>[];
+    for (final Object? item in raw) {
+      if (item is! Map<String, Object?>) {
+        throw const FrameFormatException('字段 sessions 的元素必须是对象');
+      }
+      sessions.add(SessionSummary.fromJson(item));
+    }
+    return SessionListOkFrame(
+      sessions: sessions,
+      archivedIds: _requireStringList(envelope, 'archivedIds'),
+      assistantSid: _optionalString(envelope, 'assistantSid'),
+    );
+  }
+
+  /// 会话摘要列表（宿主顺序即展示顺序）。
+  final List<SessionSummary> sessions;
+
+  /// 已归档会话 id（列表默认不展示，但保留供筛选）。
+  final List<String> archivedIds;
+
+  /// 助手会话 id（可能缺省）。
+  final String? assistantSid;
+}
+
+/// 取可选整数字段（缺省或 null = null；类型不符即违规）。
+int? _optionalInt(Map<String, Object?> map, String key) {
+  final Object? value = map[key];
+  if (value == null) return null;
+  if (value is int) return value;
+  throw FrameFormatException('字段 $key 必须是整数');
+}

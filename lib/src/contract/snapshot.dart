@@ -57,6 +57,7 @@ final class ErrFrame extends WireFrame {
   const ErrFrame({
     required this.ch,
     required this.rid,
+    required this.sid,
     required this.code,
     required this.msg,
   });
@@ -66,6 +67,7 @@ final class ErrFrame extends WireFrame {
     return ErrFrame(
       ch: _requireString(envelope, 'ch'),
       rid: _optionalString(envelope, 'rid'),
+      sid: _optionalString(envelope, 'sid'),
       code: _requireString(envelope, 'code'),
       msg: _optionalString(envelope, 'msg'),
     );
@@ -76,6 +78,12 @@ final class ErrFrame extends WireFrame {
 
   /// 上行请求 id；`ctl` 面错误可能没有（如 `bad_passcode`）。
   final String? rid;
+
+  /// 出错的会话定址；`ctl` 面错误可能没有（如握手被拒）。
+  ///
+  /// 与 [rid] 是两条正交的定位轴：`events` 面错误（如 `no_session`）只有 `sid`、
+  /// 没有 `rid`——不带它就无法把错误归给正在等待的那个订阅请求。
+  final String? sid;
 
   /// 固定错误码之一（枚举真源在宿主 `remoteCommandPolicy` 与方案 §6.2；
   /// 此处保持字符串，不建第二份枚举）。
