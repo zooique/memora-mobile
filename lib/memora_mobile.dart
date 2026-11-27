@@ -10,5 +10,6 @@
 library;
 
 export 'src/contract/frame.dart';
+export 'src/contract/pairing_link.dart';
 export 'src/transport/pinned_tls_client.dart';
 export 'src/transport/bridge_client.dart';
