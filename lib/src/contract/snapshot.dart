@@ -122,7 +122,7 @@ final class ConfirmAttentionFrame extends WireFrame {
 ///
 /// 字段真源：宿主 `remoteBridgeProtocol.buildStatusDeltaFrame`（唯一构造点）——
 /// `p` 只带 `{ kind:'status', state:TurnState }`，`state.phase` 是相位字符串。
-/// 富 `delta.kind` 无载荷定义，本类只认 status，其余由 [_parseDelta] 透传。
+/// 另两类富 `delta.kind` 见 `rich_delta.dart`；不在三类联合内的 kind 由 [_parseDelta] 透传。
 final class StatusDeltaFrame extends WireFrame {
   const StatusDeltaFrame({
     required this.sid,

@@ -38,11 +38,32 @@ Map<String, Object?> _readJson(String path) {
   return decoded;
 }
 
+/// 读并解析一帧。
+WireFrame _parseFrame(String path) => parseFrame(File(path).readAsStringSync());
+
 /// 读并解析一帧，要求是 snapshot。
-SnapshotFrame _loadFrame(String path) {
-  final frame = parseFrame(File(path).readAsStringSync());
+SnapshotFrame _loadSnapshotFrame(String path) {
+  final frame = _parseFrame(path);
   if (frame is! SnapshotFrame) {
     throw StateError('$path 不是 snapshot 帧');
+  }
+  return frame;
+}
+
+/// 读并解析一帧，要求是 append_text delta。
+AppendTextDeltaFrame _loadAppendTextDeltaFrame(String path) {
+  final frame = _parseFrame(path);
+  if (frame is! AppendTextDeltaFrame) {
+    throw StateError('$path 不是 append_text delta 帧');
+  }
+  return frame;
+}
+
+/// 读并解析一帧，要求是 process_event delta。
+ProcessEventDeltaFrame _loadProcessEventDeltaFrame(String path) {
+  final frame = _parseFrame(path);
+  if (frame is! ProcessEventDeltaFrame) {
+    throw StateError('$path 不是 process_event delta 帧');
   }
   return frame;
 }
@@ -52,7 +73,7 @@ void main() {
       Platform.environment['MEMORA_REMOTE_FIXTURES'] ?? 'test/fixtures/remote';
 
   // ① 未裁剪用例：形状 + 三条硬约束（state 对象 / 无 attachmentUris / 队列为字符串）
-  final simple = _loadFrame('$dir/snapshot.simple.frame.json');
+  final simple = _loadSnapshotFrame('$dir/snapshot.simple.frame.json');
   _check('simple.sid', simple.sid == 'fixture-simple');
   _check('simple.seq=0', simple.seq == 0);
   _check('simple.phase 来自 state.phase', simple.phase == 'running');
@@ -69,7 +90,7 @@ void main() {
   _check('simple 保留 status', simple.rounds.first['status'] == 'running');
 
   // ② 裁剪用例：用 input 自证「尾部保留 + 计数守恒」，不复刻宿主常量
-  final trimmed = _loadFrame('$dir/snapshot.trimmed.frame.json');
+  final trimmed = _loadSnapshotFrame('$dir/snapshot.trimmed.frame.json');
   final input = _readJson('$dir/snapshot.trimmed.input.json');
   final inputSnapshot = input['snapshot']! as Map<String, Object?>;
   final inputRound =
@@ -110,6 +131,33 @@ void main() {
   _check(
     'trimmed 剥掉 attachmentUris',
     !frameRound.containsKey('attachmentUris'),
+  );
+
+  // ③ 富 delta：用 input 自证三类字段都来自宿主样本，不复刻实现里的常量。
+  final appendInput = _readJson('$dir/delta.append_text.input.json');
+  final append = _loadAppendTextDeltaFrame('$dir/delta.append_text.frame.json');
+  _check('append_text.sid', append.sid == appendInput['sid']);
+  _check('append_text.seq', append.seq == appendInput['seq']);
+  _check('append_text.roundId', append.roundId == appendInput['roundId']);
+  _check('append_text.text 后缀原样', append.text == appendInput['text']);
+
+  final processInput = _readJson('$dir/delta.process_event.input.json');
+  final process = _loadProcessEventDeltaFrame('$dir/delta.process_event.frame.json');
+  final inputEvent = processInput['event']! as Map<String, Object?>;
+  final inputPayload = inputEvent['payload']! as Map<String, Object?>;
+  final framePayload = process.event['payload'];
+  _check('process_event.sid', process.sid == processInput['sid']);
+  _check('process_event.seq', process.seq == processInput['seq']);
+  _check('process_event.roundId', process.roundId == processInput['roundId']);
+  _check('process_event.eventSeq', process.eventSeq == inputEvent['seq']);
+  _check('process_event.type', process.event['type'] == inputEvent['type']);
+  _check('process_event.ts', process.event['ts'] == inputEvent['ts']);
+  _check(
+    'process_event 变体载荷逐字保留',
+    framePayload is Map<String, Object?> &&
+        framePayload['toolCallId'] == inputPayload['toolCallId'] &&
+        framePayload['name'] == inputPayload['name'] &&
+        framePayload['args'] == inputPayload['args'],
   );
 
   if (_failures > 0) {

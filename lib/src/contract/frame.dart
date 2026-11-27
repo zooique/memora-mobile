@@ -4,18 +4,20 @@
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
 ///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 错误码 / 层级约定）。
-/// 本文件消费六条：`evt(kind=snapshot)`、`evt(kind=delta, p.kind=status)`、
-/// `err`、`attention(kind=confirm)`（M3 审批提醒，取 `requestId` 供回执定址）、
-/// `resume_ok`（水位可补）与 `reset_required`（水位不可补，须重拉快照）。
+/// 本文件消费九条：`evt(kind=snapshot)`、`evt(kind=delta)` 三类
+/// （`status` / `append_text` / `process_event`）、`err`、`attention(kind=confirm)`
+/// （M3 审批提醒，取 `requestId` 供回执定址）、`resume_ok`（水位可补）与
+/// `reset_required`（水位不可补，须重拉快照）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
-/// `delta.p.kind` 为富种类（append_text / process_event / …）时仍透传：
-/// 方案 §6.4 只给名字未给载荷字段，猜字段就是造僵尸 DTO。
-/// 字段级契约（`RoundView` 等）由主仓 golden fixture 锁定；本仓不复制 `protocol.ts`。
+/// 三类 `delta.p.kind` 的载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
+/// `process_event` 只校验 `ProcessEvent` 各变体共有的四字段，具体 `type` 载荷原样透传，
+/// 不复制内核判别联合。字段级契约由主仓 golden fixture 锁定；本仓不复制 `protocol.ts`。
 library;
 
 import 'dart:convert';
 
 part 'snapshot.dart';
+part 'rich_delta.dart';
 part 'command.dart';
 
 /// 所有已解析帧的共同基类。
@@ -23,7 +25,7 @@ sealed class WireFrame {
   const WireFrame();
 }
 
-/// 本切片不认识的封套（含 `evt.kind != snapshot`、`delta.p.kind != status`）。
+/// 本切片不认识的封套（含 `evt.kind != snapshot`、`delta.p.kind` 不在三类联合内）。
 ///
 /// 保留原始 `t` 与整帧，供后续切片接入；这里不塞任何「猜测字段」。
 final class UnknownFrame extends WireFrame {
@@ -94,18 +96,26 @@ WireFrame parseFrame(String rawJson) {
   }
 }
 
-/// 解析 `evt(kind=delta)`：只消费 `p.kind=status`，其余富 kind 透传。
+/// 解析 `evt(kind=delta)`：消费 §6.4.1 三类判别联合，其余 kind 透传。
 ///
-/// `p.kind` 缺失即契约违规（宿主 `buildStatusDeltaFrame` 恒带）——
-/// 不能因为「本切片不消费富 kind」就把缺 kind 的坏帧静默当未知放过。
+/// `p.kind` 缺失即契约违规（宿主三个构造点恒带）——
+/// 不能因为「本切片不消费某个 kind」就把缺 kind 的坏帧静默当未知放过。
 WireFrame _parseDelta(Map<String, Object?> envelope) {
   final payload = _requirePayload(envelope);
   final kind = payload['kind'];
   if (kind is! String) {
     throw const FrameFormatException('delta.p.kind 缺失或不是字符串');
   }
-  if (kind == 'status') return StatusDeltaFrame.fromEnvelope(envelope);
-  return UnknownFrame(type: 'evt', raw: envelope);
+  switch (kind) {
+    case 'status':
+      return StatusDeltaFrame.fromEnvelope(envelope);
+    case 'append_text':
+      return AppendTextDeltaFrame.fromEnvelope(envelope);
+    case 'process_event':
+      return ProcessEventDeltaFrame.fromEnvelope(envelope);
+    default:
+      return UnknownFrame(type: 'evt', raw: envelope);
+  }
 }
 
 /// 取载荷对象（`p`），缺失即违规。

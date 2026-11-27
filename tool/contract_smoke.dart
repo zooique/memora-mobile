@@ -68,7 +68,7 @@ void main() {
     _check('保留原始帧', unknown.raw['pcId'] == 'pc-1');
   }
 
-  // ④ delta：只消费 status（宿主 buildStatusDeltaFrame 唯一形状），其余富 kind 透传
+  // ④ delta：消费 §6.4.1 三类判别联合（宿主三个唯一构造点），其余 kind 透传
   const statusDeltaJson =
       '{"t":"evt","ch":"events","sid":"s-1","seq":41,"kind":"delta",'
       '"p":{"kind":"status","state":{"phase":"running","roundId":"r1"}}}';
@@ -80,13 +80,71 @@ void main() {
     _check('delta.phase 来自 state.phase', statusDelta.phase == 'running');
     _check('delta.state 原对象保留', statusDelta.state['roundId'] == 'r1');
   }
-  const richDeltaJson =
+
+  const appendDeltaJson =
       '{"t":"evt","ch":"events","sid":"s-1","seq":42,"kind":"delta",'
-      '"p":{"kind":"append_text","text":"hi"}}';
-  _check('富 delta.kind 透传（不猜字段）', parseFrame(richDeltaJson) is UnknownFrame);
+      '"p":{"kind":"append_text","roundId":"r-9","text":"新增正文"}}';
+  final appendDelta = parseFrame(appendDeltaJson);
+  _check(
+    'delta(append_text) 解析为 AppendTextDeltaFrame',
+    appendDelta is AppendTextDeltaFrame,
+  );
+  if (appendDelta is AppendTextDeltaFrame) {
+    _check('append_text.sid', appendDelta.sid == 's-1');
+    _check('append_text.seq', appendDelta.seq == 42);
+    _check('append_text.roundId', appendDelta.roundId == 'r-9');
+    _check('append_text.text 后缀原样', appendDelta.text == '新增正文');
+  }
+
+  const processDeltaJson =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":43,"kind":"delta",'
+      '"p":{"kind":"process_event","roundId":"r-9","event":{'
+      '"type":"tool_start","seq":7,"ts":"2026-11-27T00:00:00.000Z",'
+      '"payload":{"toolCallId":"call-7","name":"read_file"}}}}';
+  final processDelta = parseFrame(processDeltaJson);
+  _check(
+    'delta(process_event) 解析为 ProcessEventDeltaFrame',
+    processDelta is ProcessEventDeltaFrame,
+  );
+  if (processDelta is ProcessEventDeltaFrame) {
+    _check('process_event.sid', processDelta.sid == 's-1');
+    _check('process_event.seq 是水位', processDelta.seq == 43);
+    _check('process_event.roundId', processDelta.roundId == 'r-9');
+    _check('process_event.eventSeq 来自 event.seq', processDelta.eventSeq == 7);
+    _check('process_event.event 原对象保留', processDelta.event['type'] == 'tool_start');
+    final payload = processDelta.event['payload'];
+    _check(
+      'process_event 变体载荷不重塑',
+      payload is Map<String, Object?> && payload['toolCallId'] == 'call-7',
+    );
+  }
+
+  const retiredDeltaJson =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":44,"kind":"delta",'
+      '"p":{"kind":"plan","roundId":"r-9"}}';
+  _check('退役 delta.kind 透传（不复活）', parseFrame(retiredDeltaJson) is UnknownFrame);
   const deltaNoKind =
-      '{"t":"evt","ch":"events","sid":"s-1","seq":43,"kind":"delta","p":{}}';
+      '{"t":"evt","ch":"events","sid":"s-1","seq":45,"kind":"delta","p":{}}';
   _check('delta 缺 p.kind 抛错', _throwsOn(deltaNoKind));
+  const appendNoRound =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":46,"kind":"delta",'
+      '"p":{"kind":"append_text","text":"hi"}}';
+  _check('append_text 缺 roundId 抛错', _throwsOn(appendNoRound));
+  const appendNoText =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":47,"kind":"delta",'
+      '"p":{"kind":"append_text","roundId":"r-9"}}';
+  _check('append_text 缺 text 抛错', _throwsOn(appendNoText));
+  const processNoEvent =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":48,"kind":"delta",'
+      '"p":{"kind":"process_event","roundId":"r-9"}}';
+  _check('process_event 缺 event 抛错', _throwsOn(processNoEvent));
+  const processMalformedEvent =
+      '{"t":"evt","ch":"events","sid":"s-1","seq":49,"kind":"delta",'
+      '"p":{"kind":"process_event","roundId":"r-9","event":{"type":"tool_start"}}}';
+  _check(
+    'process_event 缺共有字段抛错',
+    _throwsOn(processMalformedEvent),
+  );
 
   // ④b 水位回执：resume_ok / reset_required
   const resumeOkJson =
