@@ -15,6 +15,24 @@ dart run tool/check_all.dart
 `dart` 未进 PATH 时，用跑 check_all 的那个 dart 可执行文件全路径调用即可（脚本内部用 `Platform.resolvedExecutable`，
 子进程与父进程同一个 SDK，不会串版本）。
 
+**涉及 mTLS 的改动**（`lib/src/transport/pinned_tls_client.dart`、`tool/mtls_smoke.dart`、
+`tool/dev/mtls_server.mjs`、证书生成）**另外必须**跑：
+
+```powershell
+dart run tool/check_mtls.dart
+```
+
+它自带临时证书生成（每次重生成，规避 24h 有效期，DER 固定与 server 证书必然配对）、
+Node TLS server 生命周期（端口 0 由 OS 分配）与三用例断言（`ok` 须 200；
+`wrong-pin` 须命中 `CERTIFICATE_VERIFY_FAILED`；`no-client-cert` 须命中
+`TLSV1_ALERT_CERTIFICATE_REQUIRED`），任一失败即非零退出。
+
+**为什么不并入 `check_all`**：`check_all` 是零外部依赖的纯 Dart 校验，mTLS 依赖
+Node server + `@peculiar/x509` 生成证书 + 进程编排；硬塞会让纯 Dart 校验背上外部进程，
+证书过期时整条检查假红。独立入口 + 本规则登记 = 改坏 mTLS 必被挡，且不污染零依赖校验。
+`check_mtls` 依赖 `node` 在 PATH 且主仓宿主已装 `@peculiar/x509`（证书生成脚本按
+`../memora/hosts/memora-vscode/package.json` 解析依赖，可用 `MEMORA_CERT_DEPS` 覆盖）。
+
 **涉及帧形状的改动**：先在主仓宿主改 + `npm run fixtures:gen` + `npm run fixtures:check`，
 再回本仓跑 `check_all`。顺序反了会出现「本仓绿、契约已过期」。
 
