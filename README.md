@@ -19,7 +19,7 @@ memora 手机端的**独立仓**（客户端，不是宿主）。当前只落了
 
 | 能力 | 位置 | 验证方式 |
 |---|---|---|
-| 帧封套解析（`evt` snapshot / `err`，其余透传） | `lib/src/contract/` | `tool/contract_smoke.dart`（内联 JSON） |
+| 帧封套解析（`evt` snapshot / `err`，其余透传） | `lib/src/contract/` | `tool/contract_smoke.dart`（内联 JSON）+ `tool/fixture_smoke.dart`（golden fixture） |
 | mTLS 客户端（客户端证书 + 服务端证书 DER 等值固定，fail-closed） | `lib/src/transport/pinned_tls_client.dart` | `tool/mtls_smoke.dart` 三用例 |
 
 刻意**未做**：`flutter create` 骨架、任何页面 / 导航 / 双 tab 壳、Flutter 三方依赖。
@@ -38,6 +38,9 @@ dart analyze
 
 # 3) 契约解析冒烟（内联 JSON，不是 golden fixture）
 dart run tool/contract_smoke.dart
+
+# 3b) golden fixture 字段级断言（样本由主仓宿主生成器产出，见 test/fixtures/remote/README.md）
+dart run tool/fixture_smoke.dart
 
 # 4) mTLS 冒烟：先生成开发证书（产物在 tool/dev/certs，已被 .gitignore 忽略）
 #    依赖 @peculiar/x509：默认从 ../memora/hosts/memora-vscode/package.json 解析，
@@ -61,6 +64,8 @@ dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cer
 - `dart run tool/contract_smoke.dart` → 21 项全 PASS，末尾 `CONTRACT_SMOKE ok`
   （snapshot / err 解析：`phase` 从 `state.phase` 取、`pendingQueue` 字符串数组、`err.msg` 可缺省；
   未知封套透传、`delta` 不透当 snapshot；缺 `sid` / 缺 `kind` / 缺 `phase` / 元素类型错 / 非对象帧全部抛 `FrameFormatException`）。
+- `dart run tool/fixture_smoke.dart` → 16 项全 PASS
+  （样本由主仓宿主 `npm run fixtures:gen` 产出并镜像；裁剪不变量用 input 自证，不复刻 50/20 常量）。
 - **交叉核对（2026-11-27）**：首版 DTO 曾按方案 §6.4 示例把 `state` 当字符串并预留 `activity`。
   对照宿主 `remoteBridge.pushSnapshot` + `protocol.ts.TurnState` 后发现两处不符，已按代码修正
   （`state` 保留 TurnState 对象 + 暴露 `phase`；删除宿主不下发的 `activity`），并同步订正方案 §6.3 / §6.4 的示例。
@@ -79,7 +84,7 @@ dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cer
 - 真机 / 模拟器：证书文件打包与读取路径、App 沙箱权限、TLS 库版本、后台连接存活；
 - Flutter 壳：会话列表 / 聊天屏 / 审批卡 / 双 tab 导航；
 - 与真实宿主桥的联调（`hello` / `sub` / `snapshot` / `delta` / `resume`）；
-- 字段级契约：`TrimmedRound` 等 DTO 需由主仓 golden fixture 生成器产出样本后补测。
+- 字段级契约：`snapshot` 已由 golden fixture 锁住；`RoundView` 字段级 DTO 模型与 `err` / `delta` / `session_list_ok` 样本仍未做。
 
 ## 命名与注释约定
 
