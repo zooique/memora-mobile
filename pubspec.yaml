@@ -1,0 +1,13 @@
+# memora 手机端（独立仓 `memora-mobile`）
+#
+# 本仓是客户端，不是宿主：不跑内核、不读写 `.memora`。
+# 协议契约的唯一真源在 memora 主仓
+# `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 固定错误码 / 水位）。
+name: memora_mobile
+description: memora 手机端客户端核心（独立仓）。契约真源在主仓方案 §6。
+publish_to: none
+version: 0.1.0
+
+environment:
+  # 便携 Dart 3.14.1 满足该约束；本轮刻意零依赖，保证 `dart pub get --offline` 可跑
+  sdk: ^3.9.0

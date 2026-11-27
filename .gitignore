@@ -1,0 +1,7 @@
+# Dart / 本地工具产物
+.dart_tool/
+build/
+.packages
+
+# 冒烟用自签证书（含私钥）：只在本机生成，绝不入仓
+tool/dev/certs/
