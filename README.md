@@ -21,7 +21,7 @@ memora 手机端的**独立仓**（客户端，不是宿主）。当前有两块
 |---|---|---|
 | 帧封套解析（`evt` snapshot / `err` / 水位帧，其余透传） | `lib/src/contract/` | `tool/contract_smoke.dart`（内联 JSON）+ `tool/fixture_smoke.dart`（golden fixture） |
 | mTLS 客户端（客户端证书 + 服务端证书 DER 等值固定，fail-closed） | `lib/src/transport/pinned_tls_client.dart` | `tool/mtls_smoke.dart` 三用例 |
-| 桥客户端（`wss` + hello / session_list / sub / snapshot） | `lib/src/transport/bridge_client.dart` / `lib/src/contract/handshake.dart` | `tool/check_bridge.dart`（真桥实现 + 假宿主数据） |
+| 桥客户端（`wss` + hello / session_list / sub / snapshot；另有开发用 `loopback` 明文档） | `lib/src/transport/bridge_client.dart` / `lib/src/contract/handshake.dart` | `tool/check_bridge.dart`（lan + loopback 两档，真桥 + 假宿主数据） |
 | Flutter 壳（双 tab：会话 / 设置；设置页含契约自检） | `lib/main.dart` / `lib/src/ui/` | `flutter test`（组件测试）+ `flutter build windows` |
 
 壳**当前只挂 windows 桌面目标**——本机无 Android SDK / 模拟器。桌面是开发期宿主，
@@ -71,6 +71,24 @@ dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 wrong-pin
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cert
 ```
 
+### 连真宿主（回环档，同一台机器 · 可选）
+
+桌面壳与 VS Code 在同一台机器时，可以用**真宿主**（`remoteBridgeHost`，真会话数据）代替夹具：
+
+1. 给扩展宿主进程设环境变量后 F5（`MEMORA_REMOTE_BRIDGE=loopback`；
+   `MEMORA_REMOTE_BRIDGE_PORT=0` 表示由系统分配，也可写进 `.vscode/launch.json` 的 `env`）。
+   宿主日志会打印监听地址与端口。
+2. 本仓运行：
+
+```powershell
+dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
+```
+
+先随便填 `<sid>`：失败输出里的 `RESULT session_list_ok ids=...` 会列出真实会话 id，再填真实的跑一次。
+
+回环档**只绑 `127.0.0.1`、只放行 `answer`**，是方案里的开发验证档（profile 2），不可用于真机。
+真机走 LAN 档，而「首次配对如何把 PC 证书交给手机」的引导尚未实现——这是真机联调的前置缺口。
+
 ## 与主仓的协作方式（本仓单独打开即可）
 
 本仓有自己的 `.trae/rules/`（契约真源红线 + 提交前校验），单独用 Trae 打开 `memora-mobile` 时按它执行，
@@ -96,10 +114,11 @@ dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cer
   （产物 `memora_mobile.exe`，窗口标题 `memora`），启动后存活不闪退；`flutter test` 2 个组件测试全过
   （双 tab 切换 + 设置页自检返回「契约层 OK」）。
   **仍属 Dart VM / 桌面级**——不覆盖手机端沙箱、证书打包路径、后台连接存活。
-- **桥联调（2026-11-27 晚 · 真桥实现 + 假宿主数据）**：主仓开发夹具起真 `RemoteBridge` + 真 mTLS，
-  手机侧 `BridgeClient` 跑通 mTLS 握手 → `hello`（`phoneFp` 与 TLS 指纹逐字比对）→ `hello_ok` →
+- **桥联调（2026-11-27 晚 · 真桥实现 + 假宿主数据）**：主仓开发夹具起真 `RemoteBridge`，
+  `lan`（wss + 双向证书 + DER 固定）与 `loopback`（明文 ws，仅本机）两档各跑一遍，
+  均跑通 `hello`（LAN 档 `phoneFp` 与 TLS 指纹逐字比对）→ `hello_ok` →
   `session_list_ok` → `sub` → `snapshot(seq=0, phase=idle, rounds=1)`，`CHECK_BRIDGE ok`。
-  **口径**：宿主端口数据是夹具假数据，**不是**真实 VS Code 宿主（`remoteBridgeHost`）联调。
+  **口径**：宿主端口数据是夹具假数据；真宿主路径见上节「连真宿主（回环档）」。
 - mTLS 三用例（Node 服务端 + Dart 客户端，证书 ECDSA P-256 自签、24h 有效期、仅本机生成）：
 
 | 用例 | 客户端观测 | 服务端观测 |

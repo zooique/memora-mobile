@@ -41,8 +41,10 @@ dart run tool/check_bridge.dart
 ```
 
 它先用 `tool/dev/gen_certs.mjs` 重生成临时证书，再以宿主目录为 cwd 启动主仓开发夹具
-`hosts/memora-vscode/scripts/dev-bridge.mjs`（真 `RemoteBridge` + 真 mTLS，宿主数据是假数据），
-最后跑 `tool/bridge_smoke.dart` 断言 hello_ok → session_list_ok → snapshot 全链路。
+`hosts/memora-vscode/scripts/dev-bridge.mjs`，按 `lan`（wss + 双向证书 + DER 固定）与
+`loopback`（明文 ws，仅 127.0.0.1）**两档各跑一遍**，最后用 `tool/bridge_smoke.dart`
+断言 hello_ok → session_list_ok → snapshot 全链路。两档共用同一断言链：
+它们只差传输层，两档都绿才说明帧解析没有被绑死在安全通道上。
 外部依赖：`node` 在 PATH、主仓宿主已 `npm install`（需要 `ws` / `esbuild`）；
 主仓不在默认相对位置时用 `MEMORA_HOST_DIR` 覆盖。
 

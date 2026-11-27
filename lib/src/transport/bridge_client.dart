@@ -6,6 +6,8 @@
 ///
 /// 安全模型：TLS 配置完全复用 [PinnedTlsClient.createHttpClient]（客户端证书 + 服务端 DER 等值固定），
 /// 本文件不另建 `SecurityContext`——两份 TLS 配置必然漂移，且漂移只会在真机上暴露。
+/// [BridgeClient.loopback] 是**开发验证专用**的明文档（方案 profile 2：只绑 127.0.0.1、
+/// 无配对、只放行 `answer`），存在的唯一理由是「同一台机器上用桌面壳连真宿主」。
 ///
 /// 本轮边界（写清楚，避免被读成「链路已完成」）：
 ///   - 不做断线重连、不做 `resume` 水位恢复；
@@ -47,22 +49,34 @@ const Duration _frameTimeout = Duration(seconds: 15);
 
 /// 远程桥客户端（一个实例 = 一条连接）。
 final class BridgeClient {
-  /// 构造客户端。
+  /// 构造客户端（LAN / 直连档：wss + 证书固定）。
   ///
   /// [pinned] 决定 TLS 证书与 DER 固定；[phoneFp] 必须是手机证书 DER 的
   /// SHA-256（全大写 hex）——宿主会与 TLS 层拿到的指纹逐字比对，不一致直接断开。
   BridgeClient({
     required this.host,
     required this.port,
-    required this.pinned,
+    required PinnedTlsClient pinned,
     required this.deviceId,
     required this.phoneFp,
     this.passcode,
-  }) {
-    if (host.isEmpty) throw ArgumentError.value(host, 'host', '不能为空');
-    if (port <= 0 || port > 65535) throw ArgumentError.value(port, 'port', '必须在 1..65535');
-    if (deviceId.isEmpty) throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
-    if (phoneFp.isEmpty) throw ArgumentError.value(phoneFp, 'phoneFp', '不能为空');
+  }) : pinned = pinned {
+    _validate();
+  }
+
+  /// 构造客户端（**回环档 / profile 2，仅开发验证**）。
+  ///
+  /// 回环档没有 TLS、没有配对、没有证书：宿主只绑 `127.0.0.1` 且只放行 `answer`。
+  /// 它存在只为「同一台机器上用桌面壳连真宿主」——真机/配对流程不走这里（方案 §19.3）。
+  /// 因此 `hello.phoneFp` 发占位串（回环档宿主不校验）。
+  BridgeClient.loopback({
+    required this.host,
+    required this.port,
+    required this.deviceId,
+  }) : pinned = null,
+       phoneFp = 'loopback',
+       passcode = null {
+    _validate();
   }
 
   /// 宿主地址（IP 或主机名）。
@@ -71,17 +85,25 @@ final class BridgeClient {
   /// 宿主桥端口。
   final int port;
 
-  /// mTLS 固定客户端（证书与 DER 固定的唯一来源）。
-  final PinnedTlsClient pinned;
+  /// mTLS 固定客户端（证书与 DER 固定的唯一来源）；null = 回环档。
+  final PinnedTlsClient? pinned;
 
   /// 设备展示名（宿主记入设备表，不作身份判据）。
   final String deviceId;
 
-  /// 手机证书 DER 的 SHA-256（全大写 hex）。
+  /// 手机证书 DER 的 SHA-256（全大写 hex）；回环档为占位串。
   final String phoneFp;
 
   /// 一次性配对口令；已配对设备可省略。
   final String? passcode;
+
+  /// 构造期参数校验（两档共用；回环档也要求地址/端口/设备名非空）。
+  void _validate() {
+    if (host.isEmpty) throw ArgumentError.value(host, 'host', '不能为空');
+    if (port <= 0 || port > 65535) throw ArgumentError.value(port, 'port', '必须在 1..65535');
+    if (deviceId.isEmpty) throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
+    if (phoneFp.isEmpty) throw ArgumentError.value(phoneFp, 'phoneFp', '不能为空');
+  }
 
   /// 下行帧流（广播）。等待中的请求也会消费同一条流，故它只适合「旁听」，
   /// 不能拿它当唯一消费面来做请求-应答配对。
@@ -116,16 +138,23 @@ final class BridgeClient {
   Future<HelloOkFrame> open() async {
     if (_closed) throw StateError('BridgeClient 已关闭');
     if (_socket != null) throw StateError('BridgeClient 已连接');
-    final HttpClient client = pinned.createHttpClient();
-    _httpClient = client;
+    // 两档的差别只在这一处：LAN/直连走 wss + 证书固定，回环档走明文 ws（仅本机）
+    HttpClient? client;
+    final PinnedTlsClient? pin = pinned;
+    if (pin == null) {
+      client = null;
+    } else {
+      client = pin.createHttpClient();
+      _httpClient = client;
+    }
     final WebSocket socket = await WebSocket.connect(
-      'wss://$host:$port/',
+      pin == null ? 'ws://$host:$port/' : 'wss://$host:$port/',
       customClient: client,
     );
     // 建连期间被 close() 掉：立即释放，不让「已关闭的客户端」持有一条活连接
     if (_closed) {
       await socket.close();
-      client.close(force: true);
+      client?.close(force: true);
       throw StateError('BridgeClient 在连接过程中被关闭');
     }
     _socket = socket;
