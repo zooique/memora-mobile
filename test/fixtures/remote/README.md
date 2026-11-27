@@ -3,6 +3,7 @@
 来源：memora 主仓 `docs/contract-fixtures/remote/`，由宿主生成器写出（唯一写入口）。
 
 - 生成：`cd ../memora/hosts/memora-vscode` → `npm run fixtures:gen`
+- 新鲜度由主仓判（`npm run fixtures:check`，已挂 gate-fast）：本仓离开宿主无法自证样本是否过期
 - 宿主侧断言（宿主构造 == fixture）：主仓 `src/extension/host/remote/__tests__/remoteFixtures.test.ts`
 - 手机侧断言（fixture → DTO 字段级）：`dart run tool/fixture_smoke.dart`
 

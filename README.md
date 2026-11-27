@@ -30,31 +30,36 @@ memora 手机端的**独立仓**（客户端，不是宿主）。当前只落了
 前置：便携 Dart SDK（本轮用 3.14.1，不入仓）。以下命令都在仓库根执行。
 
 ```powershell
-# 1) 依赖解析（零依赖，可离线）
+# 0) 日常唯一入口：静态检查 + 两条契约冒烟（改动后必跑，别靠记忆挑命令）
+dart run tool/check_all.dart
+
+# 1) 依赖解析（零依赖，可离线；首次或改 pubspec 后需要）
 dart pub get --offline
 
-# 2) 静态检查
-dart analyze
-
-# 3) 契约解析冒烟（内联 JSON，不是 golden fixture）
-dart run tool/contract_smoke.dart
-
-# 3b) golden fixture 字段级断言（样本由主仓宿主生成器产出，见 test/fixtures/remote/README.md）
+# 2) golden fixture 单独重跑（样本由主仓宿主生成器产出，见 test/fixtures/remote/README.md）
 dart run tool/fixture_smoke.dart
 
-# 4) mTLS 冒烟：先生成开发证书（产物在 tool/dev/certs，已被 .gitignore 忽略）
+# 3) mTLS 冒烟：先生成开发证书（产物在 tool/dev/certs，已被 .gitignore 忽略）
 #    依赖 @peculiar/x509：默认从 ../memora/hosts/memora-vscode/package.json 解析，
 #    可用环境变量 MEMORA_CERT_DEPS 指向其他 package.json
 node tool/dev/gen_certs.mjs
 
-# 5) 起本地 mTLS 服务端（会打印 READY <port>，保持这个终端不关）
+# 4) 起本地 mTLS 服务端（会打印 READY <port>，保持这个终端不关）
 node tool/dev/mtls_server.mjs tool/dev/certs 0
 
-# 6) 在另一个终端跑三用例（<port> 换成上一步打印的端口）
+# 5) 在另一个终端跑三用例（<port> 换成上一步打印的端口）
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 ok
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 wrong-pin
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cert
 ```
+
+## 与主仓的协作方式（本仓单独打开即可）
+
+本仓有自己的 `.trae/rules/`（契约真源红线 + 提交前校验），单独用 Trae 打开 `memora-mobile` 时按它执行，
+不会被 memora 那套内核规则污染。
+
+只在**帧形状变更**时才需要回主仓：主仓改桥 → `npm run fixtures:gen` → `npm run fixtures:check` →
+回本仓 `dart run tool/check_all.dart`。反序会出现「本仓绿、契约已过期」。
 
 ## 已验证 / 未验（禁止混写）
 
