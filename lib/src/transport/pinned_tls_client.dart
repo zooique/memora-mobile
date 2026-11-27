@@ -26,9 +26,24 @@ final class PinnedTlsClient {
     required String expectedServerCertificateDerBase64,
     String? clientCertificateChainPath,
     String? clientPrivateKeyPath,
+    String? clientCertificatePem,
+    String? clientKeyPem,
   }) : _expectedDerBase64 = expectedServerCertificateDerBase64.trim(),
        _clientCertificateChainPath = clientCertificateChainPath,
-       _clientPrivateKeyPath = clientPrivateKeyPath;
+       _clientPrivateKeyPath = clientPrivateKeyPath,
+       _clientCertificatePem = clientCertificatePem,
+       _clientKeyPem = clientKeyPem {
+    // 两种材料形态互斥：同时给文件路径与 PEM 说明调用方没想清楚存哪份，
+    // 贸然二选一会让「到底用了哪份」变成隐式规则（两份材料还能悄悄不一致）。
+    final bool hasPaths = clientCertificateChainPath != null || clientPrivateKeyPath != null;
+    final bool hasPem = clientCertificatePem != null || clientKeyPem != null;
+    if (hasPaths && hasPem) {
+      throw ArgumentError('客户端证书材料只能给文件路径或 PEM 其中一种');
+    }
+    if (hasPem && (clientCertificatePem == null || clientKeyPem == null)) {
+      throw ArgumentError('客户端证书 PEM 与私钥 PEM 必须成对提供');
+    }
+  }
 
   /// 期望的服务端证书 DER（base64，由配对阶段取得）。
   final String _expectedDerBase64;
@@ -39,15 +54,27 @@ final class PinnedTlsClient {
   /// 客户端私钥 PEM 路径；与证书链成对出现。
   final String? _clientPrivateKeyPath;
 
+  /// 客户端证书 PEM 正文（配对档案形态：不落独立文件，直接进 SecurityContext）。
+  final String? _clientCertificatePem;
+
+  /// 客户端私钥 PEM 正文（同上）。
+  final String? _clientKeyPem;
+
   /// 建立并配置 [HttpClient]。
   HttpClient createHttpClient() {
     // withTrustedRoots: false —— 不借系统信任库，信任只来自下面的 DER 固定
     final context = SecurityContext(withTrustedRoots: false);
     final certPath = _clientCertificateChainPath;
     final keyPath = _clientPrivateKeyPath;
+    final certPem = _clientCertificatePem;
+    final keyPem = _clientKeyPem;
     if (certPath != null && keyPath != null) {
       context.useCertificateChain(certPath);
       context.usePrivateKey(keyPath);
+    } else if (certPem != null && keyPem != null) {
+      // 内存形态：档案里直接存 PEM，免去「私钥落两个文件还要管路径」的复杂度
+      context.useCertificateChainBytes(utf8.encode(certPem));
+      context.usePrivateKeyBytes(utf8.encode(keyPem));
     }
     final client = HttpClient(context: context)
       ..connectionTimeout = const Duration(seconds: 10);

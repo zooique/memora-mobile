@@ -13,7 +13,7 @@ import 'package:memora_mobile/memora_mobile.dart';
 
 void main() {
   group('PairingLink.parse', () {
-    test('主仓镜像样本：字段齐全，且 base64url 还原为标准 base64', () {
+    test('主仓镜像样本（v2）：字段齐全，base64url 还原无损', () {
       final Map<String, Object?> fixture =
           jsonDecode(
                 File(
@@ -33,6 +33,10 @@ void main() {
       expect(link.shortFp, input['shortFp']);
       expect(link.expiresAt!.millisecondsSinceEpoch, input['expiresAt']);
       expect(link.isExpired, isFalse);
+      // v2 新增：客户端身份三件套必须无损还原（PEM 含换行）
+      expect(link.clientKeyPem, input['clientKeyPem']);
+      expect(link.clientCertPem, input['clientCertPem']);
+      expect(link.clientFingerprint, input['clientFingerprint']);
     });
 
     test('非法输入一律拒绝（fail-closed，不猜默认值）', () {
@@ -40,39 +44,50 @@ void main() {
         () => PairingLink.parse('https://example.com'),
         throwsFormatException,
       );
+      // v1 已废弃：没有客户端身份，无法做到「一次授权永久重连」
+      expect(
+        () => PairingLink.parse('memora-pair://v1?h=1&p=1&pin=AA&c=1'),
+        throwsFormatException,
+      );
+      expect(
+        () => PairingLink.parse('memora-pair://v2?h=1&p=1&c=1'),
+        throwsFormatException,
+      );
+      expect(
+        () => PairingLink.parse('memora-pair://v2?h=1&p=0&pin=AA&c=1'),
+        throwsFormatException,
+      );
+      expect(
+        () => PairingLink.parse('memora-pair://v2?h=1&p=1&pin=A&c=1'),
+        throwsFormatException,
+      );
+      expect(
+        () =>
+            PairingLink.parse('memora-pair://v2?h=1&p=1&pin=AA&c=1&e=abc'),
+        throwsFormatException,
+      );
+      // 缺客户端身份三件套中的任意一件都必须拒绝
       expect(
         () => PairingLink.parse('memora-pair://v2?h=1&p=1&pin=AA&c=1'),
-        throwsFormatException,
-      );
-      expect(
-        () => PairingLink.parse('memora-pair://v1?h=1&p=1&c=1'),
-        throwsFormatException,
-      );
-      expect(
-        () => PairingLink.parse('memora-pair://v1?h=1&p=0&pin=AA&c=1'),
-        throwsFormatException,
-      );
-      expect(
-        () => PairingLink.parse('memora-pair://v1?h=1&p=1&pin=A&c=1'),
-        throwsFormatException,
-      );
-      expect(
-        () => PairingLink.parse('memora-pair://v1?h=1&p=1&pin=AA&c=1&e=abc'),
         throwsFormatException,
       );
     });
 
     test('过期判定：带过去时刻 → true；不带有效期 → 不判过期', () {
+      final String base = fixtureLink();
       expect(
-        PairingLink.parse(
-          'memora-pair://v1?h=h&p=1&pin=AA&c=123&e=0',
-        ).isExpired,
+        PairingLink.parse('$base&e=0').isExpired,
         isTrue,
       );
-      expect(
-        PairingLink.parse('memora-pair://v1?h=h&p=1&pin=AA&c=123').isExpired,
-        isFalse,
-      );
+      expect(PairingLink.parse(base).isExpired, isFalse);
     });
   });
+}
+
+/// 一条最小合法 v2 连接串（字段值只用 ASCII，避免手写样本与 fixture 混淆）。
+String fixtureLink() {
+  final String key = base64Url.encode(utf8.encode('-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n')).replaceAll('=', '');
+  final String cert = base64Url.encode(utf8.encode('-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n')).replaceAll('=', '');
+  final String fp = 'A' * 64;
+  return 'memora-pair://v2?h=h&p=1&pin=AA&c=123&ck=$key&cc=$cert&cfp=$fp';
 }

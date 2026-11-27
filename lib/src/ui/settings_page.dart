@@ -1,4 +1,7 @@
-/// 设置页（首切片）：宿主桥地址输入 + 契约层自检。
+/// 设置页 —— **配对导入入口**：粘贴连接串 → 连接 → 之后免口令重连。
+///
+/// 为什么不再手工填地址 / 端口：mTLS 需要服务端证书 DER 与客户端身份，手抄不可能替代连接串；
+/// 保留两个「填了也连不上」的输入框只会制造假入口（点了必然失败，却看起来像支持）。
 ///
 /// 自检按钮**实跑**一次 [parseFrame] 并把运行期结果贴到屏上——
 /// 不写「契约层已就绪」这类静态文案（静态文案会与代码漂移，且没有测试会红）。
@@ -7,24 +10,26 @@ library;
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
+import 'connection_controller.dart';
+
 /// 设置页。
 class SettingsPage extends StatefulWidget {
   /// 构建设置页。
-  const SettingsPage({super.key});
+  ///
+  /// @param controller 连接控制器（与会话页共用同一份）
+  const SettingsPage({super.key, required this.controller});
+
+  /// 连接控制器。
+  final BridgeConnectionController controller;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-/// [SettingsPage] 的状态：两个地址输入框 + 自检结果。
+/// [SettingsPage] 的状态：连接串输入 + 自检结果。
 class _SettingsPageState extends State<SettingsPage> {
-  /// 宿主桥地址输入；默认值只是占位，联调时以宿主实际监听地址为准。
-  final TextEditingController _hostController =
-      TextEditingController(text: '192.168.1.218');
-
-  /// 宿主桥端口输入；与宿主 `MEMORA_REMOTE_BRIDGE_PORT` 对应。
-  final TextEditingController _portController =
-      TextEditingController(text: '47999');
+  /// 配对连接串输入框（粘贴一次即导入）。
+  final TextEditingController _linkController = TextEditingController();
 
   /// 自检结果文案；null 表示还没点过。
   String? _selfTestResult;
@@ -33,10 +38,26 @@ class _SettingsPageState extends State<SettingsPage> {
   bool? _selfTestPassed;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onConnectionChanged);
+  }
+
+  @override
   void dispose() {
-    _hostController.dispose();
-    _portController.dispose();
+    widget.controller.removeListener(_onConnectionChanged);
+    _linkController.dispose();
     super.dispose();
+  }
+
+  /// 连接状态变化时重建页面（错误 / 状态文案随控制器走）。
+  void _onConnectionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// 导入连接串并连接（失败原因由控制器写进 error，不在这里猜）。
+  Future<void> _importLink() async {
+    await widget.controller.importLinkAndConnect(_linkController.text.trim());
   }
 
   /// 实跑一次契约解析，把结果写回页面。
@@ -63,9 +84,25 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  /// 连接状态的一句话摘要（如实：不把「正在连接」写成「已连接」）。
+  String _statusLabel(BridgeConnectionStatus status) {
+    switch (status) {
+      case BridgeConnectionStatus.idle:
+        return '未连接';
+      case BridgeConnectionStatus.connecting:
+        return '正在连接…';
+      case BridgeConnectionStatus.connected:
+        return '已连接';
+      case BridgeConnectionStatus.failed:
+        return '连接失败';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
+    final BridgeConnectionController controller = widget.controller;
+    final bool busy = controller.status == BridgeConnectionStatus.connecting;
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
       body: ListView(
@@ -77,30 +114,111 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text('PC 宿主桥', style: Theme.of(context).textTheme.titleMedium),
+                  Text('连接 PC', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Text(
+                    '在 PC 的「设置 → 远程控制」生成配对连接串，复制后粘贴到这里。'
+                    '只需导入一次：手机被 PC 批准后会用同一身份自动重连，不再需要口令。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                  ),
                   const SizedBox(height: 12),
                   TextField(
-                    controller: _hostController,
+                    controller: _linkController,
+                    minLines: 1,
+                    maxLines: 3,
                     decoration: const InputDecoration(
-                      labelText: '地址',
-                      hintText: '如 192.168.1.218',
+                      labelText: '配对连接串',
+                      hintText: 'memora-pair://v2?...',
                       border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _portController,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: '端口',
-                      hintText: '如 47999',
-                      border: OutlineInputBorder(),
-                    ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      FilledButton(
+                        onPressed: busy ? null : _importLink,
+                        child: const Text('导入并连接'),
+                      ),
+                      OutlinedButton(
+                        onPressed: busy || controller.profile == null
+                            ? null
+                            : () => controller.reconnect(),
+                        child: const Text('重新连接'),
+                      ),
+                      TextButton(
+                        onPressed: busy || controller.status != BridgeConnectionStatus.connected
+                            ? null
+                            : () => controller.disconnect(),
+                        child: const Text('断开'),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '状态：${_statusLabel(controller.status)}'
+                    '${controller.profile == null ? '' : ' · ${controller.profile!.endpoint}'}',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  if (controller.error != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      controller.error!,
+                      style: TextStyle(color: colors.error),
+                    ),
+                  ],
+                  if (controller.notice != null) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      controller.notice!,
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
+          if (controller.profile != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text('本机配对档案', style: Theme.of(context).textTheme.titleMedium),
+                    const SizedBox(height: 8),
+                    Text('地址：${controller.profile!.endpoint}'),
+                    Text('设备名：${controller.profile!.deviceName}'),
+                    Text(
+                      '设备指纹：${controller.profile!.phoneFp.substring(0, 8)}…'
+                      '（PC 设置页可核对 / 撤销）',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: colors.outline),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: busy ? null : () => controller.forgetProfile(),
+                        child: const Text('忘记本机配对'),
+                      ),
+                    ),
+                    Text(
+                      '「忘记」只删手机本地档案；要让 PC 彻底拒绝这台设备，请在 PC 设置页撤销。',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: colors.outline),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Card(
             child: Padding(
@@ -112,10 +230,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 8),
                   Text(
                     '用一份最小快照帧实跑解析，确认本 App 与主仓契约真源没有脱节。',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colors.outline),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonal(
@@ -147,11 +262,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 8),
                   Text(
                     '手机端只读 PC 上的会话与轮次；命令按宿主权限档位放行。'
-                    '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认口令。',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colors.outline),
+                    '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认。'
+                    '同一时间只允许一台设备：批准新手机后，PC 会自动撤销上一台。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                 ],
               ),

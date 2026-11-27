@@ -1,0 +1,89 @@
+/// 配对档案持久化测试 —— 一次授权后重启仍能重连的**本地真源**。
+///
+/// 用系统临时目录（不碰用户 APPDATA），验证四件事：
+///   ① 往返无损：PEM / pin / 指纹 / 地址全部原样读回；
+///   ② 坏 JSON 与「没有档案」同处理（不抛错）；
+///   ③ clear 幂等且清空后 load 为 null；
+///   ④ App 生成的连接串能被档案层直接消费（解析层与持久层不脱节）。
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:memora_mobile/memora_mobile.dart';
+
+void main() {
+  /// 一条最小合法 v2 连接串（PEM 含换行，验证 base64url 往返）。
+  String buildLink() {
+    String enc(String text) =>
+        base64Url.encode(utf8.encode(text)).replaceAll('=', '');
+    final String key = enc('-----BEGIN PRIVATE KEY-----\nAAECAwQ=\n-----END PRIVATE KEY-----\n');
+    final String cert = enc('-----BEGIN CERTIFICATE-----\nBQYHCAk=\n-----END CERTIFICATE-----\n');
+    return 'memora-pair://v2?h=192.168.1.9&p=41234&pin=-_--7wECAwQ&c=123456'
+        '&fp=ABCD-1234&ck=$key&cc=$cert&cfp=${'A' * 64}';
+  }
+
+  group('FilePairingProfileStore', () {
+    late Directory directory;
+    late FilePairingProfileStore store;
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('memora-profile-');
+      store = FilePairingProfileStore(directory);
+    });
+
+    tearDown(() async {
+      if (await directory.exists()) await directory.delete(recursive: true);
+    });
+
+    test('saveFromLink → load 往返无损', () async {
+      final PairingLink link = PairingLink.parse(buildLink());
+      final PairingProfile saved = await store.saveFromLink(link, deviceName: '测试机');
+
+      expect(saved.endpoint, '192.168.1.9:41234');
+      expect(saved.phoneFp, link.clientFingerprint);
+
+      final PairingProfile? loaded = await store.load();
+      expect(loaded, isNotNull);
+      expect(loaded!.host, link.host);
+      expect(loaded.port, link.port);
+      expect(loaded.serverCertDerBase64, link.serverCertDerBase64);
+      expect(loaded.phoneFp, link.clientFingerprint);
+      expect(loaded.clientCertPem, link.clientCertPem);
+      expect(loaded.clientKeyPem, link.clientKeyPem);
+    });
+
+    test('坏 JSON 与没有档案同处理（null，不抛错）', () async {
+      await File('${directory.path}${Platform.pathSeparator}profile.json')
+          .writeAsString('{not-json');
+      expect(await store.load(), isNull);
+    });
+
+    test('clear 幂等：重复调用不抛，清空后 load 为 null', () async {
+      await store.saveFromLink(PairingLink.parse(buildLink()), deviceName: '测试机');
+      await store.clear();
+      await store.clear();
+      expect(await store.load(), isNull);
+    });
+
+    test('档案缺私钥字段 = 不可用（fail-closed，不猜默认值）', () async {
+      final PairingLink link = PairingLink.parse(buildLink());
+      final PairingProfile full = await store.saveFromLink(link, deviceName: '测试机');
+      final Map<String, Object?> json = full.toJson()..remove('clientKeyPem');
+      await File('${directory.path}${Platform.pathSeparator}profile.json')
+          .writeAsString(jsonEncode(json));
+      expect(await store.load(), isNull);
+    });
+  });
+
+  test('无持久化目录时如实返回 null（不落临时目录）', () {
+    // 测试环境是 Windows 开发宿主：APPDATA 存在 ⇒ 能解析出目录；
+    // 这里断言的是「返回 null 或一个绝对路径」，绝不返回相对路径 / 空路径。
+    final Directory? resolved = resolveDefaultProfileDirectory();
+    if (resolved != null) {
+      expect(resolved.path, isNotEmpty);
+      expect(resolved.isAbsolute, isTrue);
+    }
+  });
+}
