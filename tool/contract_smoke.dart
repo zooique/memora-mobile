@@ -1,7 +1,9 @@
 /// 契约解析冒烟：用**内联最小 JSON** 验证 DTO 解析行为。
 ///
-/// 注意：这不是 golden fixture。契约真源在主仓方案 §6；fixture 生成器
-/// 在主机侧落地后才补字段级双向断言。这里只证明「解析器对形状的反应」。
+/// 注意：这不是 golden fixture。契约真源在宿主
+/// `remoteBridge.pushSnapshot` / `protocol.ts` 与方案 §6；
+/// fixture 生成器在主机侧落地后才补字段级双向断言。
+/// 这里只证明「解析器对形状的反应」。
 ///
 /// 用法（仓库根）：dart run tool/contract_smoke.dart
 library;
@@ -24,32 +26,35 @@ void _check(String name, bool passed, [String? detail]) {
 }
 
 void main() {
-  // ① 快照帧：字段名严格按主仓方案 §6.4 的示例载荷
+  // ① 快照帧：形状对齐宿主 `remoteBridge.pushSnapshot`
+  //    （`state` 是 TurnState 对象、无 activity、pendingQueue 是字符串数组）
   const snapshotJson =
       '{"t":"evt","ch":"events","sid":"20261110-abc","seq":0,"kind":"snapshot",'
-      '"p":{"rounds":[{"roundId":"r1"}],"state":"running","pendingQueue":[],"activity":{}}}';
+      '"p":{"rounds":[{"roundId":"r1"}],"state":{"phase":"running","roundId":"r1"},'
+      '"pendingQueue":["q-1"]}}';
   final snapshot = parseFrame(snapshotJson);
   _check('snapshot 解析为 SnapshotFrame', snapshot is SnapshotFrame);
   if (snapshot is SnapshotFrame) {
     _check('sid', snapshot.sid == '20261110-abc');
     _check('seq=0 表示快照', snapshot.seq == 0);
-    _check('state', snapshot.state == 'running');
+    _check('phase 从 state.phase 取', snapshot.phase == 'running');
+    _check('state 原对象保留', snapshot.state['roundId'] == 'r1');
     _check(
       'rounds 原样保留',
       snapshot.rounds.length == 1 && snapshot.rounds.first['roundId'] == 'r1',
     );
-    _check('pendingQueue 空数组', snapshot.pendingQueue.isEmpty);
+    _check('pendingQueue 字符串数组', snapshot.pendingQueue.length == 1 && snapshot.pendingQueue.first == 'q-1');
   }
 
-  // ② 错误帧
-  const errJson =
-      '{"t":"err","ch":"cmd","rid":"u-7","code":"stale_phase","msg":"回答已失效"}';
+  // ② 错误帧（宿主 `cmd` 错误不带 msg）
+  const errJson = '{"t":"err","ch":"cmd","rid":"u-7","sid":"s-1","code":"stale_phase"}';
   final error = parseFrame(errJson);
   _check('err 解析为 ErrFrame', error is ErrFrame);
   if (error is ErrFrame) {
     _check('err.ch', error.ch == 'cmd');
     _check('err.rid', error.rid == 'u-7');
     _check('err.code 保字符串', error.code == 'stale_phase');
+    _check('err.msg 可缺省', error.msg == null);
   }
 
   // ③ 未知封套透传（不是丢弃、不是抛错）
@@ -70,25 +75,23 @@ void main() {
   _check('delta 透传', parseFrame(deltaJson) is UnknownFrame);
 
   // ⑤ 认识的封套缺字段 = 契约违规，必须抛错（不静默降级）
-  var threw = false;
-  try {
-    parseFrame(
-      '{"t":"evt","ch":"events","seq":0,"kind":"snapshot",'
-      '"p":{"state":"idle","rounds":[],"pendingQueue":[]}}',
-    );
-  } on FrameFormatException {
-    threw = true;
-  }
-  _check('缺 sid 抛 FrameFormatException', threw);
-
-  // ⑥ 非 JSON 对象
-  var threwOnNonObject = false;
-  try {
-    parseFrame('[]');
-  } on FrameFormatException {
-    threwOnNonObject = true;
-  }
-  _check('非对象帧抛 FrameFormatException', threwOnNonObject);
+  _check('缺 sid 抛错', _throwsOn(
+    '{"t":"evt","ch":"events","seq":0,"kind":"snapshot",'
+    '"p":{"state":{"phase":"idle"},"rounds":[],"pendingQueue":[]}}',
+  ));
+  _check('evt 缺 kind 抛错', _throwsOn(
+    '{"t":"evt","ch":"events","sid":"s-1","seq":0,'
+    '"p":{"state":{"phase":"idle"},"rounds":[],"pendingQueue":[]}}',
+  ));
+  _check('state 缺 phase 抛错', _throwsOn(
+    '{"t":"evt","ch":"events","sid":"s-1","seq":0,"kind":"snapshot",'
+    '"p":{"state":{},"rounds":[],"pendingQueue":[]}}',
+  ));
+  _check('pendingQueue 非字符串元素抛错', _throwsOn(
+    '{"t":"evt","ch":"events","sid":"s-1","seq":0,"kind":"snapshot",'
+    '"p":{"state":{"phase":"idle"},"rounds":[],"pendingQueue":[1]}}',
+  ));
+  _check('非对象帧抛错', _throwsOn('[]'));
 
   if (_failures > 0) {
     stderr.writeln('CONTRACT_SMOKE failed: $_failures');
@@ -96,4 +99,14 @@ void main() {
     return;
   }
   stdout.writeln('CONTRACT_SMOKE ok');
+}
+
+/// 该帧是否按契约违规抛出 [FrameFormatException]。
+bool _throwsOn(String json) {
+  try {
+    parseFrame(json);
+    return false;
+  } on FrameFormatException {
+    return true;
+  }
 }

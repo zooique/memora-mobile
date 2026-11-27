@@ -10,7 +10,7 @@ memora 手机端的**独立仓**（客户端，不是宿主）。当前只落了
 架构与判据的唯一真源在主仓 memora：
 
 - 传输与安全：方案 §19（桥住 extension host、TLS 1.3 + 双向自签证书 + DER 固定）
-- 业务协议：方案 §6（19 条封套 / `evt` snapshot / `err` 固定错误码 / 顺序化水位）
+- 业务协议：宿主 `remoteBridge.ts` / `remoteBridgeProtocol.ts` 与方案 §6（**字段真源以宿主代码为准**；`state` 是 `TurnState` 对象，相位在 `state.phase`）
 - 壳形态：方案 §19.6 / §19.7（宝卡 tab + 工作会话 tab，壳自建、ccpocket 只作叶子供体）
 
 主仓路径：`../memora/docs/方案-手机远程控制-20261110.md`（本仓**不复制**它）。
@@ -58,8 +58,12 @@ dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cer
 **已验证（Dart VM（Windows）级，2026-11-27，便携 Dart 3.14.1）**：
 
 - `dart pub get --offline` → `Got dependencies!`；`dart analyze` → `No issues found!`
-- `dart run tool/contract_smoke.dart` → 16 项全 PASS，末尾 `CONTRACT_SMOKE ok`
-  （snapshot / err 解析、未知封套透传、`delta` 不透当 snapshot、缺字段抛 `FrameFormatException`）。
+- `dart run tool/contract_smoke.dart` → 21 项全 PASS，末尾 `CONTRACT_SMOKE ok`
+  （snapshot / err 解析：`phase` 从 `state.phase` 取、`pendingQueue` 字符串数组、`err.msg` 可缺省；
+  未知封套透传、`delta` 不透当 snapshot；缺 `sid` / 缺 `kind` / 缺 `phase` / 元素类型错 / 非对象帧全部抛 `FrameFormatException`）。
+- **交叉核对（2026-11-27）**：首版 DTO 曾按方案 §6.4 示例把 `state` 当字符串并预留 `activity`。
+  对照宿主 `remoteBridge.pushSnapshot` + `protocol.ts.TurnState` 后发现两处不符，已按代码修正
+  （`state` 保留 TurnState 对象 + 暴露 `phase`；删除宿主不下发的 `activity`），并同步订正方案 §6.3 / §6.4 的示例。
 - mTLS 三用例（Node 服务端 + Dart 客户端，证书 ECDSA P-256 自签、24h 有效期、仅本机生成）：
 
 | 用例 | 客户端观测 | 服务端观测 |

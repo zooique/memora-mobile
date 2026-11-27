@@ -1,7 +1,9 @@
 /// memora 手机端 · 帧封套解析（wire → DTO）
 ///
-/// 契约唯一真源 = memora 主仓 `docs/方案-手机远程控制-20261110.md` §6：
-/// `t` 的 19 条封套、`err.code` 固定枚举、`evt.kind` 分层约定都只在那里定义。
+/// 契约真源（按优先级）：
+///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
+///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
+///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 错误码 / 层级约定）。
 /// 本文件只落首切片要消费的两条：`evt(kind=snapshot)` 与 `err`；
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
 /// 字段级契约（`RoundView` 等）待主仓 golden fixture 生成器落地后补测；
@@ -33,7 +35,8 @@ final class UnknownFrame extends WireFrame {
 /// 帧格式违规（缺必填字段 / 类型不符）。
 ///
 /// 与 [UnknownFrame] 的边界：**不认识的封套是兼容面**（透传）；
-/// **认识的封套缺字段是契约违规**（抛错），不许静默降级。
+/// **认识的封套缺字段是契约违规**（抛错），不许静默降级——
+/// 静默降级会让「快照永远没到」表现为「手机没反应」，没有测试会红。
 final class FrameFormatException implements Exception {
   const FrameFormatException(this.message);
 
@@ -56,8 +59,13 @@ WireFrame parseFrame(String rawJson) {
   }
   switch (type) {
     case 'evt':
-      // snapshot / delta 是 evt 下的 kind（主仓方案 §6.4 的层级约定）
-      if (decoded['kind'] != 'snapshot') {
+      // snapshot / delta 是 evt 下的 kind（方案 §6.4 的层级约定）。
+      // kind 缺失 = 契约违规（宿主 `pushSnapshot` 恒带 kind），必须抛错而不是当未知帧吞掉。
+      final kind = decoded['kind'];
+      if (kind is! String) {
+        throw const FrameFormatException('evt 帧缺少字符串字段 kind');
+      }
+      if (kind != 'snapshot') {
         return UnknownFrame(type: type, raw: decoded);
       }
       return SnapshotFrame.fromEnvelope(decoded);
