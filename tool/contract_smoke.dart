@@ -74,7 +74,33 @@ void main() {
       '"p":{"kind":"append_text","text":"hi"}}';
   _check('delta 透传', parseFrame(deltaJson) is UnknownFrame);
 
-  // ⑤ 认识的封套缺字段 = 契约违规，必须抛错（不静默降级）
+  // ⑤ M3 审批提醒：attention{confirm} 取 requestId 供回执；其余 kind 透传
+  const attentionJson =
+      '{"t":"attention","ch":"events","sid":"s-1","kind":"confirm",'
+      '"requestId":"req-7","label":"write_file：a.txt"}';
+  final attention = parseFrame(attentionJson);
+  _check('attention confirm 解析为 ConfirmAttentionFrame', attention is ConfirmAttentionFrame);
+  if (attention is ConfirmAttentionFrame) {
+    _check('attention.sid', attention.sid == 's-1');
+    _check('attention.requestId 供回执定址', attention.requestId == 'req-7');
+    _check('attention.label 可选读出', attention.label == 'write_file：a.txt');
+    // 回执按宿主 §6.6 载荷形状构造（独立断言，不复用实现的序列化当期望）
+    final wire = buildConfirmAnswerFrame(
+      rid: 'u-9', sid: attention.sid, requestId: attention.requestId, approved: false,
+    ).toWireJson();
+    _check('回执 kind=confirm_answer', wire.contains('"kind":"confirm_answer"'));
+    _check('回执带 requestId', wire.contains('"requestId":"req-7"'));
+    _check('回执 approved=false 保留', wire.contains('"approved":false'));
+    _check('回执 sid 与提醒一致', wire.contains('"sid":"s-1"'));
+  }
+  const attentionSettled =
+      '{"t":"attention","ch":"events","sid":"s-1","kind":"settled"}';
+  _check('attention 非 confirm 透传', parseFrame(attentionSettled) is UnknownFrame);
+  const attentionNoReq =
+      '{"t":"attention","ch":"events","sid":"s-1","kind":"confirm"}';
+  _check('attention confirm 缺 requestId 抛错', _throwsOn(attentionNoReq));
+
+  // ⑥ 认识的封套缺字段 = 契约违规，必须抛错（不静默降级）
   _check('缺 sid 抛错', _throwsOn(
     '{"t":"evt","ch":"events","seq":0,"kind":"snapshot",'
     '"p":{"state":{"phase":"idle"},"rounds":[],"pendingQueue":[]}}',

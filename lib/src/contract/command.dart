@@ -1,0 +1,56 @@
+/// 上行命令帧构造（phone → host）。
+///
+/// 契约真源（按优先级）：
+///   ① 宿主实现：`remoteBridgeProtocol.parseBridgeFrame` 的 `cmd` 分支 +
+///      `remoteBridge.parseCommand` 的 `confirm_answer` 载荷校验；
+///   ② 方案 §6.6（`confirm_answer { requestId, approved }` → `write_confirm_answer`）。
+/// 本文件只做「按既定形状拼帧」——不复制宿主的裁决判据，也不猜字段。
+part of 'frame.dart';
+
+/// 构造一条 `confirm_answer` 上行帧（M3 审批回执）。
+///
+/// `requestId` 必须来自已解析的 [ConfirmAttentionFrame.requestId]；调用方若传空串，
+/// 宿主会把它判为写坏载荷并断连——在这里先 fail-fast，让错误停在手机侧而非线上。
+///
+/// `rid` 是上行请求 id（宿主错误帧按它回执）；`sid` 与 attention 的会话定址一致。
+ConfirmAnswerCommandFrame buildConfirmAnswerFrame({
+  required String rid,
+  required String sid,
+  required String requestId,
+  required bool approved,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  if (requestId.isEmpty) throw ArgumentError.value(requestId, 'requestId', '不能为空');
+  return ConfirmAnswerCommandFrame(
+    rid: rid,
+    sid: sid,
+    requestId: requestId,
+    approved: approved,
+  );
+}
+
+/// `confirm_answer` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class ConfirmAnswerCommandFrame extends WireFrame {
+  const ConfirmAnswerCommandFrame({
+    required this.rid,
+    required this.sid,
+    required this.requestId,
+    required this.approved,
+  });
+
+  final String rid;
+  final String sid;
+  final String requestId;
+  final bool approved;
+
+  /// 序列化为宿主可解析的 JSON 文本（用 jsonEncode 转义，避免手写引号注入）。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'confirm_answer',
+    'p': {'requestId': requestId, 'approved': approved},
+  });
+}

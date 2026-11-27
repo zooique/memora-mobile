@@ -85,6 +85,39 @@ final class ErrFrame extends WireFrame {
   final String? msg;
 }
 
+/// 下行审批提醒帧（`t:"attention"`、`kind:"confirm"`）。
+///
+/// 字段真源（按优先级）：
+///   ① 宿主实现：`remoteBridgeProtocol.buildConfirmAttentionFrame`（唯一构造点，requestId 必填）；
+///   ② 方案 §6.6（`confirm_answer { requestId, approved }` 按 requestId 应答）。
+/// `requestId` 是回执定址凭据——缺它 = 手机收到提醒也批不了（假闭环），故缺字段即抛。
+/// `label`（工具：文件名简写）可选：宿主不保证下发，展示层不得依赖它。
+final class ConfirmAttentionFrame extends WireFrame {
+  const ConfirmAttentionFrame({
+    required this.sid,
+    required this.requestId,
+    required this.label,
+  });
+
+  /// 从 `attention` 封套构造；缺 `sid` / `requestId` 即抛 [FrameFormatException]。
+  factory ConfirmAttentionFrame.fromEnvelope(Map<String, Object?> envelope) {
+    return ConfirmAttentionFrame(
+      sid: _requireString(envelope, 'sid'),
+      requestId: _requireString(envelope, 'requestId'),
+      label: _optionalString(envelope, 'label'),
+    );
+  }
+
+  /// 会话定址（与快照 / 回执同一 sid）。
+  final String sid;
+
+  /// 待裁决请求 id——构造 `confirm_answer` 回执必带。
+  final String requestId;
+
+  /// `工具：文件名` 简写；宿主可能省略，缺省为 null。
+  final String? label;
+}
+
 /// 必填对象字段；缺失即违规。
 Map<String, Object?> _requireMap(Map<String, Object?> map, String key) {
   final value = map[key];

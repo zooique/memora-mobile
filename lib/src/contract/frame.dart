@@ -4,7 +4,8 @@
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
 ///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 错误码 / 层级约定）。
-/// 本文件只落首切片要消费的两条：`evt(kind=snapshot)` 与 `err`；
+/// 本文件落首切片要消费的三条：`evt(kind=snapshot)`、`err` 与
+/// `attention(kind=confirm)`（M3 审批提醒，取 `requestId` 供回执定址）；
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
 /// 字段级契约（`RoundView` 等）待主仓 golden fixture 生成器落地后补测；
 /// 本仓不手写「真源样本」，也不复制主仓 `protocol.ts`。
@@ -13,6 +14,7 @@ library;
 import 'dart:convert';
 
 part 'snapshot.dart';
+part 'command.dart';
 
 /// 所有已解析帧的共同基类。
 sealed class WireFrame {
@@ -71,6 +73,17 @@ WireFrame parseFrame(String rawJson) {
       return SnapshotFrame.fromEnvelope(decoded);
     case 'err':
       return ErrFrame.fromEnvelope(decoded);
+    case 'attention':
+      // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
+      final kind = decoded['kind'];
+      if (kind is! String) {
+        throw const FrameFormatException('attention 帧缺少字符串字段 kind');
+      }
+      if (kind != 'confirm') {
+        // ask / settled / error 本切片不消费，原样透传（不是误当 confirm）
+        return UnknownFrame(type: type, raw: decoded);
+      }
+      return ConfirmAttentionFrame.fromEnvelope(decoded);
     default:
       return UnknownFrame(type: type, raw: decoded);
   }
