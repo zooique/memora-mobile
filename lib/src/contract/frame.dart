@@ -4,11 +4,13 @@
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
 ///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（19 条封套 / 错误码 / 层级约定）。
-/// 本文件落首切片要消费的三条：`evt(kind=snapshot)`、`err` 与
-/// `attention(kind=confirm)`（M3 审批提醒，取 `requestId` 供回执定址）；
+/// 本文件消费六条：`evt(kind=snapshot)`、`evt(kind=delta, p.kind=status)`、
+/// `err`、`attention(kind=confirm)`（M3 审批提醒，取 `requestId` 供回执定址）、
+/// `resume_ok`（水位可补）与 `reset_required`（水位不可补，须重拉快照）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
-/// 字段级契约（`RoundView` 等）待主仓 golden fixture 生成器落地后补测；
-/// 本仓不手写「真源样本」，也不复制主仓 `protocol.ts`。
+/// `delta.p.kind` 为富种类（append_text / process_event / …）时仍透传：
+/// 方案 §6.4 只给名字未给载荷字段，猜字段就是造僵尸 DTO。
+/// 字段级契约（`RoundView` 等）由主仓 golden fixture 锁定；本仓不复制 `protocol.ts`。
 library;
 
 import 'dart:convert';
@@ -21,7 +23,7 @@ sealed class WireFrame {
   const WireFrame();
 }
 
-/// 本切片不认识的封套（含 `evt.kind != snapshot`）。
+/// 本切片不认识的封套（含 `evt.kind != snapshot`、`delta.p.kind != status`）。
 ///
 /// 保留原始 `t` 与整帧，供后续切片接入；这里不塞任何「猜测字段」。
 final class UnknownFrame extends WireFrame {
@@ -67,12 +69,15 @@ WireFrame parseFrame(String rawJson) {
       if (kind is! String) {
         throw const FrameFormatException('evt 帧缺少字符串字段 kind');
       }
-      if (kind != 'snapshot') {
-        return UnknownFrame(type: type, raw: decoded);
-      }
-      return SnapshotFrame.fromEnvelope(decoded);
+      if (kind == 'snapshot') return SnapshotFrame.fromEnvelope(decoded);
+      if (kind == 'delta') return _parseDelta(decoded);
+      return UnknownFrame(type: type, raw: decoded);
     case 'err':
       return ErrFrame.fromEnvelope(decoded);
+    case 'resume_ok':
+      return ResumeOkFrame.fromEnvelope(decoded);
+    case 'reset_required':
+      return ResetRequiredFrame.fromEnvelope(decoded);
     case 'attention':
       // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
       final kind = decoded['kind'];
@@ -87,6 +92,20 @@ WireFrame parseFrame(String rawJson) {
     default:
       return UnknownFrame(type: type, raw: decoded);
   }
+}
+
+/// 解析 `evt(kind=delta)`：只消费 `p.kind=status`，其余富 kind 透传。
+///
+/// `p.kind` 缺失即契约违规（宿主 `buildStatusDeltaFrame` 恒带）——
+/// 不能因为「本切片不消费富 kind」就把缺 kind 的坏帧静默当未知放过。
+WireFrame _parseDelta(Map<String, Object?> envelope) {
+  final payload = _requirePayload(envelope);
+  final kind = payload['kind'];
+  if (kind is! String) {
+    throw const FrameFormatException('delta.p.kind 缺失或不是字符串');
+  }
+  if (kind == 'status') return StatusDeltaFrame.fromEnvelope(envelope);
+  return UnknownFrame(type: 'evt', raw: envelope);
 }
 
 /// 取载荷对象（`p`），缺失即违规。

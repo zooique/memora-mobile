@@ -118,6 +118,84 @@ final class ConfirmAttentionFrame extends WireFrame {
   final String? label;
 }
 
+/// 下行状态增量帧（`t:"evt"`、`kind:"delta"`、`p.kind:"status"`）。
+///
+/// 字段真源：宿主 `remoteBridgeProtocol.buildStatusDeltaFrame`（唯一构造点）——
+/// `p` 只带 `{ kind:'status', state:TurnState }`，`state.phase` 是相位字符串。
+/// 富 `delta.kind` 无载荷定义，本类只认 status，其余由 [_parseDelta] 透传。
+final class StatusDeltaFrame extends WireFrame {
+  const StatusDeltaFrame({
+    required this.sid,
+    required this.seq,
+    required this.state,
+    required this.phase,
+  });
+
+  factory StatusDeltaFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final payload = _requirePayload(envelope);
+    final state = _requireMap(payload, 'state');
+    return StatusDeltaFrame(
+      sid: _requireString(envelope, 'sid'),
+      seq: _requireInt(envelope, 'seq'),
+      state: state,
+      phase: _requireString(state, 'phase'),
+    );
+  }
+
+  /// 会话定址。
+  final String sid;
+
+  /// 增量序号（快照恒 0，增量从 1 起，按设备独立递增）。
+  final int seq;
+
+  /// `TurnState` 原始对象（与快照同一相位形态）。
+  final Map<String, Object?> state;
+
+  /// 相位字符串（`state.phase`）。
+  final String phase;
+}
+
+/// 水位可补回执（`t:"resume_ok"`；§6.7）。
+///
+/// 字段真源：宿主 `remoteBridgeProtocol.buildResumeOkFrame`（唯一构造点）。
+/// 回放区间 `[fromSeq, headSeq]`，`headSeq + 1 == fromSeq` 表示已对齐（空回放）。
+final class ResumeOkFrame extends WireFrame {
+  const ResumeOkFrame({
+    required this.sid,
+    required this.fromSeq,
+    required this.headSeq,
+  });
+
+  factory ResumeOkFrame.fromEnvelope(Map<String, Object?> envelope) {
+    return ResumeOkFrame(
+      sid: _requireString(envelope, 'sid'),
+      fromSeq: _requireInt(envelope, 'fromSeq'),
+      headSeq: _requireInt(envelope, 'headSeq'),
+    );
+  }
+
+  final String sid;
+  final int fromSeq;
+  final int headSeq;
+
+  /// 是否无需回放（手机已与 PC 对齐）。
+  bool get aligned => fromSeq > headSeq;
+}
+
+/// 水位不可补回执（`t:"reset_required"`；§6.7）。
+///
+/// 字段真源：宿主 `remoteBridgeProtocol.buildResetRequiredFrame`（唯一构造点）。
+/// 手机收到后必须重拉该会话快照，不得继续按旧水位消费增量。
+final class ResetRequiredFrame extends WireFrame {
+  const ResetRequiredFrame({required this.sid});
+
+  factory ResetRequiredFrame.fromEnvelope(Map<String, Object?> envelope) {
+    return ResetRequiredFrame(sid: _requireString(envelope, 'sid'));
+  }
+
+  final String sid;
+}
+
 /// 必填对象字段；缺失即违规。
 Map<String, Object?> _requireMap(Map<String, Object?> map, String key) {
   final value = map[key];

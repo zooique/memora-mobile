@@ -30,6 +30,45 @@ ConfirmAnswerCommandFrame buildConfirmAnswerFrame({
   );
 }
 
+/// 构造一条水位恢复上行帧（`t:"resume"`；§6.7）。
+///
+/// 契约真源：宿主 `remoteBridgeProtocol.parseBridgeFrame` 的 `resume` 分支——
+/// `upSeq` / `recvSeq` 必须是非负整数，`sid` 可选（省略 = 一次恢复全部订阅会话）。
+/// `recvSeq` 是手机声明但**不被信任**的提示：PC 会用回放窗验证后再定起点，
+/// 故这里只保证形状合法，不作任何「我已收到」的断言。
+ResumeCommandFrame buildResumeFrame({
+  required int upSeq,
+  required int recvSeq,
+  String? sid,
+}) {
+  if (upSeq < 0) throw ArgumentError.value(upSeq, 'upSeq', '必须非负');
+  if (recvSeq < 0) throw ArgumentError.value(recvSeq, 'recvSeq', '必须非负');
+  if (sid != null && sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空串');
+  return ResumeCommandFrame(upSeq: upSeq, recvSeq: recvSeq, sid: sid);
+}
+
+/// 水位恢复上行帧（仅承载形状；序列化见 [toWireJson]）。
+final class ResumeCommandFrame extends WireFrame {
+  const ResumeCommandFrame({
+    required this.upSeq,
+    required this.recvSeq,
+    required this.sid,
+  });
+
+  final int upSeq;
+  final int recvSeq;
+
+  /// 省略 = 恢复全部订阅会话（逐会话由 PC 回 `resume_ok` / `reset_required`）。
+  final String? sid;
+
+  String toWireJson() => jsonEncode({
+    't': 'resume',
+    'upSeq': upSeq,
+    'recvSeq': recvSeq,
+    if (sid != null) 'sid': sid,
+  });
+}
+
 /// `confirm_answer` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
 final class ConfirmAnswerCommandFrame extends WireFrame {
   const ConfirmAnswerCommandFrame({
