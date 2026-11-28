@@ -1,38 +1,74 @@
 # memora-mobile
 
-memora 手机端的**独立仓**（客户端，不是宿主）。当前有两块可验证地基（帧解析 + mTLS 客户端）与一个单主页壳（会话列表 + 对话详情 + 审批 + 新建，Windows 桌面与 Android 真机均可跑）。
+memora 手机端的**独立仓**（客户端，不是宿主）。通过 mTLS 长连接连上 PC 的 `RemoteBridge`，
+在手机上做四件事：看会话与轮次、发提示词、处理审批与提问、只读浏览 PC 工作区文件。
 
 ## 这个仓是什么 / 不是什么
 
-- **是**：memora 的**远程终端**——连宿主 `RemoteBridge`，看会话与轮次、发消息、答执行类审批。
-- **不是**：第二个写 `.memora` 的写者；不是远程桌面；不跑内核、不接 relay / daemon / companion server。
+- **是**：memora 的**远程终端**——手机是「用户的手」，命令走宿主同一条执行面（方案 §19.2）。
+- **不是**：第二个写 `.memora` 的写者；不是远程桌面；不跑内核、不接 relay / daemon / companion server；
+  不做手机端派发决策（派发归宝 / Router，见方案 §19.6.1 第 9 条）。
 
 架构与判据的唯一真源在主仓 memora：
 
 - 传输与安全：方案 §19（桥住 extension host、TLS 1.3 + 双向自签证书 + DER 固定）
-- 业务协议：宿主 `remoteBridge.ts` / `remoteBridgeProtocol.ts` 与方案 §6（**字段真源以宿主代码为准**；`state` 是 `TurnState` 对象，相位在 `state.phase`）
-- 壳形态：方案 §19.6 / §19.7（宝卡 tab + 工作会话 tab，壳自建、ccpocket 只作叶子供体）
+- 业务协议：宿主 `remoteBridge.ts` / `remoteBridgeProtocol.ts` 与方案 §6
+  （**字段真源以宿主代码为准**；`state` 是 `TurnState` 对象，相位在 `state.phase`）
+- 壳形态：方案 §19.6（含 2026-11-28 导航订正：**单主页聚合，不用底部 tabbar**）
 
 主仓路径：`../memora/docs/方案-手机远程控制-20261110.md`（本仓**不复制**它）。
 
-## 当前切片
+## 功能面（当前可用）
 
-| 能力 | 位置 | 验证方式 |
+| 能力 | 说明 |
+|---|---|
+| 配对与重连 | 粘贴 PC 生成的 v2 连接串（口令 + 一次性客户端身份 + 服务端证书 pin）；PC 批准后档案落盘，之后启动即自动重连 |
+| 会话总览 | 单主页三档互斥：**会话记录 / 留存区 / 宝派发的**（判据对齐 PC `historyMenuView.groupOfSession`） |
+| 与宝对话 | 主页顶部宝入口；宝的 sid 由宿主在 `hello_ok` 下发，手机零缓存、零推断 |
+| 会话详情 | 相位条 + 轮次（用户气泡 / 助手正文 Markdown / 工具结果）+ 过程时间线（默认一行摘要，点开看明细） |
+| 发提示词 | `cmd.kind = send`；相位不允许时由宿主判 `busy` 并回 `err`，手机只做如实翻译、不预判 |
+| 审批 | 内核确认卡：收到 `attention` 后出卡，回答走 `confirm_answer` |
+| 提问 | 内核 ask：`QuestionCard` 支持单选 / 多选，回答走 `answer` |
+| 新建会话 | 右下「＋」进**草稿页**，首条消息发送时才真实建会话（不抢 PC 焦点）；建会话可选角色包 |
+| 工作区文件 | 只读浏览（目录懒加载 + 文本 / Markdown 预览）；仅当宿主在 `hello_ok` 声明 `fs` 能力时入口才出现 |
+
+## 页面结构（单主页聚合，2026-11-28 拍板）
+
+```
+主页 HomeView
+├── 状态胶囊（已连接 / 连接中 / 连接失败 / 未连接）
+├── 宝入口卡（assistantSid 有值且已连接才可点）
+├── 三档切换（会话记录 / 留存区 / 宝派发的，各带条数）
+├── 会话列表（点击进详情；有在挂审批时带角标）
+├── 顶栏右侧：工作区文件（条件出现）+ 设置
+└── 右下「＋」：新建会话（进草稿页）
+```
+
+- **会话详情**（`session_detail_page.dart`）：宝对话与工作会话**共用同一页**，只是 sid 不同；
+  新建走 `SessionDetailPage.draft`，不碰宿主。
+- **设置**（`settings_page.dart`）：粘贴连接串、重连 / 断开 / 忘记本机档案、契约自检
+  （实跑一次 `parseFrame` 并把运行期结果贴到屏上，不写静态文案）。
+- **文件**（`files_page.dart`）：只读；路径判据（`..` / 绝对路径 / 隐藏段）全在宿主，本端不复刻。
+
+为什么不用底部 tabbar：宝对话与工作会话是「两个目的地」，不是两套并列常驻功能；
+入口还会继续长（设备、审批、自动化），底部常驻导航会把空间吃死。
+
+## 代码地图
+
+| 层 | 位置 | 内容 |
 |---|---|---|
-| 帧封套解析（`evt` snapshot / `err` / 水位帧，其余透传） | `lib/src/contract/` | `tool/contract_smoke.dart`（内联 JSON）+ `tool/fixture_smoke.dart`（golden fixture） |
-| mTLS 客户端（客户端证书 + 服务端证书 DER 等值固定，fail-closed） | `lib/src/transport/pinned_tls_client.dart` | `tool/mtls_smoke.dart` 三用例 |
-| 桥客户端（`wss` + hello / session_list / sub / snapshot；另有开发用 `loopback` 明文档） | `lib/src/transport/bridge_client.dart` / `lib/src/contract/handshake.dart` | `tool/check_bridge.dart`（lan + loopback 两档，真桥 + 假宿主数据） |
-| Flutter 壳（单主页：会话列表 + 对话详情 + 审批卡 + 新建；设置页含契约自检） | `lib/main.dart` / `lib/src/ui/` | `flutter test` + `flutter build windows` / `flutter build apk --debug` |
-
-壳挂在 Windows 桌面与 Android 两个目标上。桌面是开发期宿主（改 UI 反馈快）；
-Android 已在真机（小米 13 / Android 16）验证过装包与配对，构建环境见
-[docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
+| 契约 | `lib/src/contract/` | `frame.dart`（封套解析总入口 + part 声明）、`snapshot.dart`（快照 / 水位回执）、`rich_delta.dart`（`append_text`）、`command.dart`（`send` / `confirm_answer` / `answer` / `resume` 等上行）、`handshake.dart`（`hello` / `session_list` / `session_created` / `role_list`）、`fs.dart`（文件帧）、`pairing_link.dart`（v2 连接串） |
+| 传输 | `lib/src/transport/` | `pinned_tls_client.dart`（双向证书 + 服务端 DER 等值固定，fail-closed）、`bridge_client.dart`（建连 + 请求/回执配对）、`pairing_profile.dart`（档案持久化；PEM 直接进 JSON，不拆文件） |
+| 界面 | `lib/src/ui/` | `app.dart`（主题 + 路由）、`home_page.dart`、`session_detail_page.dart`、`settings_page.dart`、`files_page.dart`、`connection_controller.dart`（唯一连接状态机）、`session_groups.dart`（三档**唯一**判据）、`process_timeline.dart`、`process_event_merge.dart`、`user_message_merge.dart`、`session_naming_probe.dart`（新建后标题落定的有界探查） |
+| 入口 | `lib/main.dart` | 解析档案目录 → 构造控制器 → 自动重连 → `runApp`。**平台插件只允许出现在这里**（否则 `dart run tool/*` 会因缺 `dart:ui` 编译失败） |
+| 校验 | `tool/` | `check_all.dart`（一键）、`contract_smoke.dart`、`fixture_smoke.dart`、`check_bridge.dart`、`check_mtls.dart`、`bridge_smoke.dart`、`mtls_smoke.dart`，`dev/` 下为证书生成与假 mTLS 服务端 |
+| 测试 | `test/` | 契约、连接控制器、三档分组、草稿会话、新建会话、提问卡、轮次卡、过程合并、滚动行为、文件页、配对档案与连接串等 |
 
 ## 验证（本机命令）
 
 前置：Flutter 3.50.1（装在 `D:\Runtimes\flutter`，已在 PATH）。新机从零装环境见
 [docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
-国内网络先设镜像（下面命令是当前终端临时生效；永久生效见该文 §3）：
+国内网络先设镜像（下面是当前终端临时生效；永久生效见该文 §3）：
 
 ```powershell
 $env:PUB_HOSTED_URL='https://pub.flutter-io.cn'
@@ -42,32 +78,44 @@ $env:FLUTTER_STORAGE_BASE_URL='https://storage.flutter-io.cn'
 以下命令都在仓库根执行：
 
 ```powershell
-# 0) 日常唯一入口：依赖解析 + 静态检查 + 两条契约冒烟（改动后必跑，别靠记忆挑命令）
+# 0) 日常唯一入口：静态检查 + 两条契约冒烟（改动后必跑，别靠记忆挑命令）
 flutter pub get
 dart run tool/check_all.dart
 
-# 0.5) 涉及 UI / 壳的改动另跑组件测试
+# 0.5) 涉及 UI / 壳 / 控制器的改动另跑组件测试
 flutter test
 
-# 0.6) 桌面目标构建 / 运行（开发期宿主，不是产品形态）
-flutter build windows --debug
-flutter run -d windows
+# 1) 涉及 mTLS / 证书的改动
+dart run tool/check_mtls.dart
 
-# 1.5) 桥联调（真桥实现 + 假宿主数据；需要 node + 主仓宿主的 ws / esbuild）
+# 2) 涉及桥 / 传输 / 帧形状的改动
 dart run tool/check_bridge.dart
 
-# 2) golden fixture 单独重跑（样本由主仓宿主生成器产出，见 test/fixtures/remote/README.md）
-dart run tool/fixture_smoke.dart
+# 3) 桌面目标（开发期宿主，反馈快；不是产品形态）
+flutter run -d windows
 
-# 3) mTLS 冒烟：先生成开发证书（产物在 tool/dev/certs，已被 .gitignore 忽略）
-#    依赖 @peculiar/x509：默认从 ../memora/hosts/memora-vscode/package.json 解析，
-#    可用环境变量 MEMORA_CERT_DEPS 指向其他 package.json
+# 4) Android 目标（产品形态）
+flutter build apk --debug
+```
+
+`check_all` = `dart analyze` + `contract_smoke` + `fixture_smoke` 三条串联，任一失败即非零退出。
+`check_mtls` 自带临时证书生成与端口 0 分配；`check_bridge` 会起主仓开发夹具的真 `RemoteBridge`，
+跑 `lan`（wss + 双向证书 + DER 固定）与 `loopback`（明文 ws，仅 `127.0.0.1`）两档。
+
+### 手动跑 mTLS / 桥（调试用，非门禁）
+
+一键脚本出问题、需要逐段看时，才用这些底层命令：
+
+```powershell
+# 生成开发证书（产物在 tool/dev/certs，已被 .gitignore 忽略）
+# 依赖 @peculiar/x509：默认从 ../memora/hosts/memora-vscode/package.json 解析，
+# 可用环境变量 MEMORA_CERT_DEPS 指向其他 package.json
 node tool/dev/gen_certs.mjs
 
-# 4) 起本地 mTLS 服务端（会打印 READY <port>，保持这个终端不关）
+# 起本地 mTLS 服务端（打印 READY <port>，保持终端不关）
 node tool/dev/mtls_server.mjs tool/dev/certs 0
 
-# 5) 在另一个终端跑三用例（<port> 换成上一步打印的端口）
+# 另一个终端跑三用例（<port> 换上一行打印的端口）
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 ok
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 wrong-pin
 dart run tool/mtls_smoke.dart <port> tool/dev/certs/server-der.b64 no-client-cert
@@ -101,51 +149,31 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
 
 ## 已验证 / 未验（禁止混写）
 
-**已验证（Dart VM / Windows 桌面目标，2026-11-27）**：
+**已验证**：
 
-- `dart pub get --offline` → `Got dependencies!`；`dart analyze` → `No issues found!`
-- `dart run tool/contract_smoke.dart` → 21 项全 PASS，末尾 `CONTRACT_SMOKE ok`
-  （snapshot / err 解析：`phase` 从 `state.phase` 取、`pendingQueue` 字符串数组、`err.msg` 可缺省；
-  未知封套透传、`delta` 不透当 snapshot；缺 `sid` / 缺 `kind` / 缺 `phase` / 元素类型错 / 非对象帧全部抛 `FrameFormatException`）。
-- `dart run tool/fixture_smoke.dart` → 16 项全 PASS
-  （样本由主仓宿主 `npm run fixtures:gen` 产出并镜像；裁剪不变量用 input 自证，不复刻 50/20 常量）。
-- **交叉核对（2026-11-27）**：首版 DTO 曾按方案 §6.4 示例把 `state` 当字符串并预留 `activity`。
-  对照宿主 `remoteBridge.pushSnapshot` + `protocol.ts.TurnState` 后发现两处不符，已按代码修正
-  （`state` 保留 TurnState 对象 + 暴露 `phase`；删除宿主不下发的 `activity`），并同步订正方案 §6.3 / §6.4 的示例。
-- **Flutter 壳（2026-11-27，windows 桌面目标）**：`flutter build windows --debug` 成功
-  （产物 `memora_mobile.exe`，窗口标题 `memora`），启动后存活不闪退；`flutter test` 2 个组件测试全过
-  （双 tab 切换 + 设置页自检返回「契约层 OK」）。
-  **仍属 Dart VM / 桌面级**——不覆盖手机端沙箱、证书打包路径、后台连接存活。
-- **Android 真机（2026-11-28）**：`flutter build apk --debug` 出包并装进小米 13（Android 16）；
-  宿主生成一次性连接串 → 手机粘贴 → 双向证书配对成功；会话列表、进入会话发提示词、
-  右下「＋」新建会话均在真机走通。构建环境见 [docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
-- **桥联调（2026-11-27 晚 · 真桥实现 + 假宿主数据）**：主仓开发夹具起真 `RemoteBridge`，
-  `lan`（wss + 双向证书 + DER 固定）与 `loopback`（明文 ws，仅本机）两档各跑一遍，
-  均跑通 `hello`（LAN 档 `phoneFp` 与 TLS 指纹逐字比对）→ `hello_ok` →
-  `session_list_ok` → `sub` → `snapshot(seq=0, phase=idle, rounds=1)`，`CHECK_BRIDGE ok`。
-  **口径**：宿主端口数据是夹具假数据；真宿主路径见上节「连真宿主（回环档）」。
-- mTLS 三用例（Node 服务端 + Dart 客户端，证书 ECDSA P-256 自签、24h 有效期、仅本机生成）：
-
-| 用例 | 客户端观测 | 服务端观测 |
-|---|---|---|
-| `ok` | `RESULT status=200`（body 即服务端 JSON） | `HANDSHAKE {"tls":"TLSv1.3","peerCN":"memora-mobile-smoke-phone","peerFp256":"29:53:…:00:39"}`（与生成值逐字一致） |
-| `wrong-pin` | `HandshakeException ... CERTIFICATE_VERIFY_FAILED`（固定不匹配即拒） | 无 `HANDSHAKE`（握手未完成） |
-| `no-client-cert` | `HttpException ... TLSV1_ALERT_CERTIFICATE_REQUIRED` | `TLS_CLIENT_ERROR ... ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE` |
-
-> 以上是 **Dart VM（Windows）级**验证，不等于手机端全验；不得据此宣称「§18.5.2 V3 已通过」。
+- **Dart VM 级（2026-11-27）**：`check_all` 全绿（`contract_smoke` 21 项 + `fixture_smoke` 16 项）；
+  mTLS 三用例（`ok` 断言 `TLSv1.3` 与 `peerFp256` 逐字一致、`wrong-pin` 命中 `CERTIFICATE_VERIFY_FAILED`、
+  `no-client-cert` 命中 `TLSV1_ALERT_CERTIFICATE_REQUIRED`）；桥联调 lan / loopback 两档跑通
+  `hello` → `hello_ok` → `session_list_ok` → `sub` → `snapshot`（夹具假数据）。
+- **Windows 桌面（2026-11-27）**：`flutter build windows --debug` 出包并启动存活。
+- **Android 真机（2026-11-28 · 小米 13 / Android 16）**：`flutter build apk --debug` 出包装机；
+  粘贴连接串完成双向证书配对；会话列表、进入会话发提示词、右下「＋」新建会话均走通。
+  构建环境见 [docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
 
 **未验（不得据本仓现状宣称）**：
 
-- 后台连接存活：App 切后台 / 被系统杀掉后能否自动恢复连接；
-- 审批卡在真机上的点按闭环（宿主侧已实现，真机未点过）；
-- iOS：平台目录未加入，全部未验；
-- 与真实 VS Code 宿主的 `delta` / `resume` 增量与断线水位恢复；
-  已验的是「真桥实现 + 假宿主数据」的 `hello` / `sub` / `snapshot`；
-- 字段级契约：`snapshot` 已由 golden fixture 锁住；`RoundView` 字段级 DTO 模型与 `err` / `delta` / `session_list_ok` 样本仍未做。
+- **后台连接存活**：App 切后台 / 被系统杀掉后能否自动恢复，尚未验；
+- **审批卡真机闭环**：宿主侧已实现，手机端出卡与回答尚未在真机点过；
+- **断线增量恢复**：契约层已备 `buildResumeFrame` / `ResumeOkFrame` / `ResetRequiredFrame`，
+  但**运行时未接**——当前断线走「重连 + 重新订阅 + 全量快照」，不是水位增量；
+- **iOS**：平台目录未加入，全部未验；
+- **字段级契约**：`snapshot` / `append_text` / `process_event` 已由 golden fixture 锁住；
+  `err` / `session_list_ok` 等样本仍未做。
 
 ## 命名与注释约定
 
-- Dart 文件 `snake_case`；类 `UpperCamelCase`；变量 / 方法 `lowerCamelCase`；常量 `CONSTANT_CASE`（因此不启用 `constant_identifier_names`）。
+- Dart 文件 `snake_case`；类 `UpperCamelCase`；变量 / 方法 `lowerCamelCase`；常量 `CONSTANT_CASE`
+  （因此不启用 `constant_identifier_names`）。
 - 文件级 / 类级 / 函数级均写注释；注释只解释「为什么」和边界，不复述代码。
 
 ## 构建环境与依赖镜像（国内网络）
@@ -160,4 +188,3 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
 $env:PUB_HOSTED_URL='https://pub.flutter-io.cn'
 $env:FLUTTER_STORAGE_BASE_URL='https://storage.flutter-io.cn'
 ```
-

@@ -67,7 +67,7 @@ flutter test
 
 - conventional commits（`feat:` / `fix:` / `docs:` / `test:` / `chore:`），body 每行 <100 字。
 - **不加** `--no-verify`、不跳过钩子。
-- 本仓**只提交不推送**（无远端）；推送/建远端是独立决定，需明示。
+- 推送需用户**明示**（远端已有 `origin`）；未明示时只提交、不推送。
 
 # 注释与命名（项目补充）
 
