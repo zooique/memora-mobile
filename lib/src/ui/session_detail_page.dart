@@ -19,8 +19,13 @@ import 'package:memora_mobile/memora_mobile.dart';
 import 'connection_controller.dart';
 
 /// 会话详情页。
+///
+/// 两种入口共用一个页面（避免把输入区 / 轮次渲染复制成两份）：
+///   - 真实会话：默认构造，进入即订阅 sid 并拉快照；
+///   - 新建草稿：`SessionDetailPage.draft`，**不碰宿主**，首条消息发送时才建会话
+///     （与 PC 对话面板「＋」同语义：先给空白页，首次发送才落会话记录）。
 class SessionDetailPage extends StatefulWidget {
-  /// 构造详情页。
+  /// 构造详情页（真实会话）。
   ///
   /// @param controller 连接控制器（与列表页同一份）
   /// @param sid        会话定址
@@ -30,22 +35,36 @@ class SessionDetailPage extends StatefulWidget {
     required this.controller,
     required this.sid,
     required this.title,
-  });
+  }) : draftRole = null;
+
+  /// 构造草稿页（新建会话的空白页，尚未在 PC 上创建任何会话）。
+  ///
+  /// @param controller 连接控制器
+  /// @param draftRole  用户选定的角色包名（null = 不指定，建会话时由宿主走默认链）
+  const SessionDetailPage.draft({
+    super.key,
+    required this.controller,
+    this.draftRole,
+  })  : sid = '',
+        title = '新对话';
 
   /// 连接控制器。
   final BridgeConnectionController controller;
 
-  /// 会话定址。
+  /// 会话定址（草稿页为空串 = 尚未创建）。
   final String sid;
 
   /// 会话标题（展示用）。
   final String title;
 
+  /// 草稿页选定的角色包名；真实会话页恒为 null。
+  final String? draftRole;
+
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
 }
 
-/// [SessionDetailPage] 的状态：输入框 + 订阅控制器 + 进入即订阅。
+/// [SessionDetailPage] 的状态：输入框 + 订阅控制器 + 进入即订阅（草稿页进入不订阅）。
 class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 提示词输入框。
   final TextEditingController _input = TextEditingController();
@@ -53,12 +72,24 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 滚动控制器（发送后滚到底，看到自己刚发的那条）。
   final ScrollController _scroll = ScrollController();
 
+  /// 当前会话 id：草稿页首次发送建会话成功后替换成宿主下发的真实 sid。
+  late String _sid = widget.sid;
+
+  /// 当前标题：草稿页建会话后换成宿主回执里的标题。
+  late String _title = widget.title;
+
+  /// 草稿页是否正在建会话（在途时禁用输入，避免重复点击建出多个空会话）。
+  bool _creating = false;
+
+  /// 是否仍是草稿页（没有 sid = 宿主上还没有这个会话）。
+  bool get _isDraft => _sid.isEmpty;
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onChanged);
-    // 进入即订阅并拉快照；页面关闭时由 dispose 释放视图
-    widget.controller.openSession(widget.sid);
+    // 只有真实会话才订阅；草稿页此时在 PC 上还不存在，发 sub 会被宿主拒绝
+    if (widget.sid.isNotEmpty) widget.controller.openSession(widget.sid);
   }
 
   @override
@@ -77,10 +108,50 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
   Future<void> _send() async {
+    if (_isDraft) {
+      await _createAndSend();
+      return;
+    }
     final bool sent = await widget.controller.sendPrompt(_input.text);
     if (!sent) return;
     _input.clear();
-    // 等一帧布局完成再滚到底
+    _scrollToBottom();
+  }
+
+  /// 草稿页的发送：先建会话（带上用户选的角色），再订阅、再发首条消息。
+  ///
+  /// 顺序是契约：`session_create` 必须先于 `send`（宿主按 sid 定址，sid 只能由创建回执给出）。
+  /// 建会话失败就留在草稿页——不拿临时 sid 继续发，也不退化成「先建了空会话再说」。
+  Future<void> _createAndSend() async {
+    final String text = _input.text;
+    if (text.trim().isEmpty || _creating) return;
+    setState(() => _creating = true);
+    final SessionCreatedFrame? created = await widget.controller.createSession(
+      role: widget.draftRole,
+    );
+    if (!mounted) return;
+    if (created == null) {
+      // 失败原因由控制器写进 error（页面上方红条），这里只恢复输入
+      setState(() => _creating = false);
+      return;
+    }
+    setState(() {
+      _sid = created.sid;
+      _title = created.title;
+    });
+    // 先订阅拿到视图，再发首条消息（控制器 sendPrompt 依赖 activeView）
+    await widget.controller.openSession(created.sid);
+    if (!mounted) return;
+    final bool sent = await widget.controller.sendPrompt(text);
+    if (!mounted) return;
+    setState(() => _creating = false);
+    if (!sent) return;
+    _input.clear();
+    _scrollToBottom();
+  }
+
+  /// 等一帧布局完成再滚到底（新消息上屏后才拿得到真实的最大滚动位置）。
+  void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.animateTo(
@@ -97,7 +168,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 为什么不拿轮上的 meta 当会话角色：快照裁剪只留尾部 N 条，长轮重开时 meta 早已被裁掉。
   String? _recordedRole() {
     for (final SessionSummary item in widget.controller.sessions) {
-      if (item.sessionId == widget.sid) return item.activeRolePackName;
+      if (item.sessionId == _sid) return item.activeRolePackName;
     }
     return null;
   }
@@ -118,8 +189,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     final ColorScheme colors = Theme.of(context).colorScheme;
     // 会话级角色：先看最近一轮的身份（PC 中途切换角色后最新），再看会话元数据记录。
     // 两处都没有就不显示——不编一个 'AI' 占位冒充当前角色。
+    // 草稿页还没有任何会话事实，只能显示**用户刚选的角色**（这是输入，不是对 PC 落成值的断言）。
     final String? recordedRole = _recordedRole();
-    final String? currentRole = (view == null ? null : _latestRoundRole(view)) ?? recordedRole;
+    final String? currentRole = _isDraft
+        ? widget.draftRole
+        : ((view == null ? null : _latestRoundRole(view)) ?? recordedRole);
     return Scaffold(
       appBar: AppBar(
         // 有角色名时加高一行放副标题（两行标题在默认 56 高里会被裁）
@@ -128,7 +202,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis),
             if (currentRole != null)
               Text(
                 currentRole,
@@ -143,7 +217,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       ),
       body: Column(
         children: <Widget>[
-          _PhaseBar(view: view),
+          // 草稿页还没有相位可报；建会话后视图存在，相位条恢复
+          if (!_isDraft) _PhaseBar(view: view),
           if (view?.attention.isNotEmpty ?? false)
             ...view!.attention.map(
               (ConfirmAttentionFrame item) => _AttentionCard(
@@ -153,7 +228,10 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ),
             ),
           Expanded(
-            child: view == null
+            child: _isDraft && view == null
+                // 草稿页不是「加载中」：宿主上还没有这个会话，转圈会误导成正在打开
+                ? _DraftHint(role: widget.draftRole)
+                : view == null
                 ? const Center(child: CircularProgressIndicator())
                 : ListView.builder(
                     controller: _scroll,
@@ -190,11 +268,15 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             ),
           _InputBar(
             controller: _input,
+            // 草稿页没有视图，可发条件只看连接与建会话是否在途；
+            // 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答
             enabled: connected &&
-                view != null &&
-                !view.isRunning &&
-                !view.isConfirmPending &&
-                !view.hasQuestions,
+                !_creating &&
+                (_isDraft ||
+                    (view != null &&
+                        !view.isRunning &&
+                        !view.isConfirmPending &&
+                        !view.hasQuestions)),
             hint: _inputHint(view, connected),
             onSend: _send,
           ),
@@ -206,11 +288,48 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 输入框提示：把「为什么现在不能发」写在框里，而不是默默禁用。
   String _inputHint(SessionView? view, bool connected) {
     if (!connected) return '未连接 PC';
+    if (_creating) return '正在创建会话…';
+    if (_isDraft) return '发送第一条消息后，才会在 PC 上创建会话';
     if (view == null) return '正在载入会话…';
     if (view.isConfirmPending) return '等待审批：请先处理上方审批卡';
     if (view.hasQuestions) return '等待回答：请先处理上方提问';
     if (view.isRunning) return '生成中… 结束后可继续输入';
     return '输入提示词，发送后由 PC 执行';
+  }
+}
+
+/// 草稿页空白态：说明「还没建会话、发送后才建」，并复述选定的角色。
+class _DraftHint extends StatelessWidget {
+  /// 构造草稿空白态。
+  const _DraftHint({required this.role});
+
+  /// 草稿页选定的角色包名（null = 不指定）。
+  final String? role;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(Icons.edit_note_outlined, size: 48, color: colors.outline),
+            const SizedBox(height: 12),
+            Text('新对话', style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
+            Text(
+              role == null ? '还没有创建会话：发送第一条消息后才会在 PC 上创建。' : '角色：$role\n发送第一条消息后才会在 PC 上创建会话。',
+              textAlign: TextAlign.center,
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colors.outline),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

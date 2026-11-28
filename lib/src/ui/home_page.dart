@@ -61,11 +61,13 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  /// 新建会话：先选角色包，再建并进入。
+  /// 新建会话：先选角色包，再进**草稿页**；真正建会话在草稿页首次发送时。
   ///
-  /// 角色列表取不到（旧宿主没声明 `role_list` 能力 / 请求失败）就**跳过选择器**直接建，
-  /// 不拦住建会话——手机上「＋」的主承诺是「能开一个新会话」，不是「必须先选角色」。
-  Future<void> _createSession(BridgeConnectionController controller) async {
+  /// 与 PC 对话面板「＋」同语义（`DraftSessionController`）：点一下只进空白页，
+  /// 不立刻在 PC 上落一个空会话——否则用户每次试探都会在 PC 会话列表里留下垃圾。
+  /// 角色列表取不到（旧宿主没声明 `role_list` 能力 / 请求失败）就跳过选择器，
+  /// 直接进无角色草稿；建会话时宿主走默认包链。
+  Future<void> _startDraft(BridgeConnectionController controller) async {
     final RoleListOkFrame? roles = await controller.loadRolePacks();
     if (!mounted) return;
     String? role;
@@ -74,9 +76,12 @@ class _HomeViewState extends State<HomeView> {
       if (!mounted || picked == null) return; // null = 用户取消，不建
       role = picked.isEmpty ? null : picked; // 空串 = 明确「不指定角色」
     }
-    final SessionCreatedFrame? created = await controller.createSession(role: role);
-    if (!mounted || created == null) return;
-    _openSession(created.sid, created.title);
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) =>
+            SessionDetailPage.draft(controller: controller, draftRole: role),
+      ),
+    );
   }
 
   /// 角色选择单：返回所选角色包名（空串 = 不指定角色）；用户取消 = null。
@@ -171,12 +176,12 @@ class _HomeViewState extends State<HomeView> {
           ],
         ),
       ),
-      // 右下悬浮「＋」：已连接 = 直接在 PC 上建一个用户会话；未连接 = 去设置（不给死按钮）
+      // 右下悬浮「＋」：已连接 = 选角色后进草稿页（首次发送才建会话）；未连接 = 去设置
       floatingActionButton: FloatingActionButton(
         tooltip: '新建会话',
         onPressed: () {
           if (controller.status == BridgeConnectionStatus.connected) {
-            unawaited(_createSession(controller));
+            unawaited(_startDraft(controller));
           } else {
             widget.onOpenSettings();
           }
