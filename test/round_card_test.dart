@@ -7,6 +7,8 @@
 //     （不编造角色名，也不留空白主语）。
 library;
 
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/src/ui/process_timeline.dart';
@@ -18,10 +20,12 @@ Map<String, Object?> _round({
   String? metaLlm,
   String? assistantText,
   String status = 'running',
+  String? createdAt,
 }) {
   return <String, Object?>{
     'id': 'r-1',
     'status': status,
+    'createdAt': createdAt,
     'userMessage': <String, Object?>{'content': '帮我写个开头'},
     'assistantMessage': assistantText == null
         ? null
@@ -45,15 +49,101 @@ Map<String, Object?> _round({
 }
 
 /// 把轮卡片放进最小可用宿主（MaterialApp 提供 MaterialLocalizations）。
-Widget _host(Map<String, Object?> round, {String? sessionRole}) {
+Widget _host(
+  Map<String, Object?> round, {
+  String? sessionRole,
+  RoundForm form = RoundForm.self,
+}) {
   return MaterialApp(
     home: Scaffold(
-      body: RoundCard(round: round, sessionRole: sessionRole),
+      body: RoundCard(round: round, sessionRole: sessionRole, form: form),
     ),
   );
 }
 
 void main() {
+  testWidgets('用户气泡右对齐且可选中，助手正文走 Markdown 渲染', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(_round(assistantText: '**这是我的回答**')));
+    // 用户气泡仍是可系统长按复制的 SelectableText（只此一处：助手已换 MarkdownBody）。
+    expect(
+      find.byWidgetPredicate(
+        (Widget widget) =>
+            widget is SelectableText && widget.data == '帮我写个开头',
+      ),
+      findsOneWidget,
+    );
+    // 助手正文走 MarkdownBody：raw `**` 不再裸露，渲染成富文本（RichText 星号不出现）。
+    expect(find.byType(MarkdownBody), findsOneWidget);
+    expect(find.text('这是我的回答', findRichText: true), findsOneWidget);
+    expect(find.textContaining('**', findRichText: true), findsNothing);
+    // 右对齐判据：用户气泡右缘贴着屏宽 85% 处，而非铺满整屏。
+    final double screenWidth = MediaQuery.sizeOf(tester.element(find.byType(RoundCard))).width;
+    final Rect bubble = tester.getRect(
+      find.ancestor(
+        of: find.byWidgetPredicate((Widget w) => w is SelectableText && w.data == '帮我写个开头'),
+        matching: find.byType(Container),
+      ),
+    );
+    expect(bubble.right, closeTo(screenWidth, 1.0));
+  });
+
+  testWidgets('底栏显示本轮起点时间 HH:MM（本地时区），且排在助手正文之后', (WidgetTester tester) async {
+    // UTC 时间戳：本地时区为 GMT+8 的机器上应显示 18:05，不受格式化实现里取本地时区影响。
+    await tester.pumpWidget(
+      _host(_round(
+        assistantText: '回答正文',
+        createdAt: '2026-11-28T10:05:00.000Z',
+      )),
+    );
+    final DateTime local = DateTime.parse('2026-11-28T10:05:00.000Z').toLocal();
+    final String expected =
+        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+    expect(find.text(expected), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text(expected)).dy,
+      greaterThan(tester.getBottomLeft(find.byType(MarkdownBody)).dy),
+      reason: '时间底栏必须排在助手正文之后',
+    );
+  });
+
+  testWidgets('起点 ts 缺失 / 非法时底栏不显示时间（不拿当前时间冒充）', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(_round(assistantText: '回答正文')));
+    // 助手正文已换 MarkdownBody，SelectableText 只剩用户气泡一处。
+    expect(find.byType(SelectableText), findsOneWidget);
+    // 用「没有任何 HH:MM 形态文本」判据，避免硬编码某个时区下的具体时刻。
+    for (final Text element in tester.widgetList<Text>(find.byType(Text))) {
+      expect(RegExp(r'^\d{2}:\d{2}$').hasMatch(element.data ?? ''), isFalse);
+    }
+  });
+
+  testWidgets('底栏有整链复制按钮，内容与 PC roundChainText 同口径', (WidgetTester tester) async {
+    // 拦截 platform channel，真实读回 Clipboard.setData 写入的文本（不靠「按钮存在」糊弄）。
+    String? written;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpWidget(
+      _host(_round(
+        assistantText: '第一段回答\n\n第二段回答',
+        createdAt: '2026-11-28T10:05:00.000Z',
+      )),
+    );
+    expect(find.byTooltip('复制整轮问答'), findsOneWidget);
+    await tester.tap(find.byTooltip('复制整轮问答'));
+    await tester.pump();
+    // 整链 = 用户提问 + 全部回答，空行分隔；不含时间戳、不含角色名。
+    expect(written, '帮我写个开头\n\n第一段回答\n\n第二段回答');
+  });
+
   testWidgets('身份行在过程时间线之上，且显示 角色名 · 模型名', (WidgetTester tester) async {
     await tester.pumpWidget(
       _host(_round(metaRole: '共鸣小说家', metaLlm: 'mimo-v2.6-flash')),
@@ -92,5 +182,79 @@ void main() {
     // 旧档案：会话没记录角色、本轮也没有 meta ⇒ 用产品名兜底（不编造角色）
     await tester.pumpWidget(_host(_round()));
     expect(find.text('Memora'), findsOneWidget);
+  });
+
+  testWidgets('宝形态（assistant）：身份行与过程时间线隐藏，正文包灰底卡片，复制按钮保留',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(metaRole: '共鸣小说家', metaLlm: 'mimo-v2.6-flash', assistantText: '回答正文'),
+      sessionRole: '共鸣小说家',
+      form: RoundForm.assistant,
+    ));
+
+    // 身份行与过程线整段隐藏（PC body[data-form='assistant'] 同口径）。
+    expect(find.text('共鸣小说家'), findsNothing);
+    expect(find.textContaining('mimo-v2.6-flash'), findsNothing);
+    expect(find.byType(ProcessTimeline), findsNothing);
+    // 正文仍在，且外面套了带圆角的装饰容器（查 BoxDecoration 而非硬编码颜色）。
+    expect(find.byType(MarkdownBody), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.byType(MarkdownBody),
+        matching: find.byWidgetPredicate(
+          (Widget w) =>
+              w is Container && w.decoration is BoxDecoration &&
+              (w.decoration! as BoxDecoration).borderRadius != null,
+        ),
+      ),
+      findsOneWidget,
+    );
+    // 底栏复制整链在宝形态保留（PC 助手形态也有，只是 hover 才显）。
+    expect(find.byTooltip('复制整轮问答'), findsOneWidget);
+  });
+
+  testWidgets('底栏间距两种形态对齐：图标与时间留一点缝，左侧内缩一点',
+      (WidgetTester tester) async {
+    final Map<String, Object?> round = _round(
+      assistantText: '回答正文',
+      createdAt: '2026-11-28T10:05:00.000Z',
+    );
+    final Finder clockFinder = find.byWidgetPredicate(
+      (Widget w) => w is Text && RegExp(r'^\d{2}:\d{2}$').hasMatch(w.data ?? ''),
+    );
+
+    // 用卡片正文左缘作基准：底栏图标应内缩一点点（不是贴死，也不是工作会话原样的大缝）。
+    for (final RoundForm form in RoundForm.values) {
+      await tester.pumpWidget(_host(round, form: form));
+      final double iconLeft = tester.getTopLeft(find.byIcon(Icons.copy_outlined)).dx;
+      final double gap = tester.getTopLeft(clockFinder).dx -
+          tester.getTopRight(find.byIcon(Icons.copy_outlined)).dx;
+      expect(gap, inInclusiveRange(4, 10),
+          reason: '$form 图标与时间留一点缝（6px），不紧贴死也不散开');
+      expect(iconLeft, greaterThan(0),
+          reason: '$form 底栏图标不应贴着卡片左边缘');
+      expect(find.byTooltip('复制整轮问答'), findsOneWidget);
+    }
+  });
+
+  testWidgets('self 形态（默认）：身份行与过程时间线仍在，正文不包卡片', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(metaRole: '共鸣小说家', assistantText: '回答正文'),
+      sessionRole: '共鸣小说家',
+    ));
+    expect(find.text('共鸣小说家'), findsOneWidget);
+    expect(find.byType(ProcessTimeline), findsOneWidget);
+    // self 形态的 MarkdownBody 没有圆角卡片祖先（用户气泡是另一个 Container，不算）。
+    expect(
+      find.ancestor(
+        of: find.byType(MarkdownBody),
+        matching: find.byWidgetPredicate(
+          (Widget w) =>
+              w is Container && w.decoration is BoxDecoration &&
+              (w.decoration! as BoxDecoration).borderRadius != null,
+        ),
+      ),
+      findsNothing,
+    );
   });
 }

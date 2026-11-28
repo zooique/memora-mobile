@@ -11,6 +11,8 @@ library;
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'process_timeline.dart';
@@ -69,8 +71,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 提示词输入框。
   final TextEditingController _input = TextEditingController();
 
-  /// 滚动控制器（发送后滚到底，看到自己刚发的那条）。
+  /// 滚动控制器（打开定位、发送后、一键到底共用同一份位置与目标读取点）。
   final ScrollController _scroll = ScrollController();
+
+  /// 当前已定位到底部的会话 sid；空串 = 尚未定位。
+  ///
+  /// 为什么按 sid 记而不是 bool：`openSession` 先建空 view（rounds 空）再异步取快照，
+  /// 两次都 notify；且生成中的每个增量也 notify。只有「快照落地后第一次」才该瞬移到底，
+  /// 否则用户翻历史看旧轮时会被增量反复拽回底部。sid 变化即新会话，重新定位一次。
+  String _bottomSnappedSid = '';
+
+  /// 距底部是否超过阈值（决定「一键到底」按钮显隐；在底部时按钮是死键，不显示）。
+  bool _awayFromBottom = false;
 
   /// 当前会话 id：草稿页首次发送建会话成功后替换成宿主下发的真实 sid。
   late String _sid = widget.sid;
@@ -88,6 +100,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onChanged);
+    _scroll.addListener(_onScroll);
     // 只有真实会话才订阅；草稿页此时在 PC 上还不存在，发 sub 会被宿主拒绝
     if (widget.sid.isNotEmpty) widget.controller.openSession(widget.sid);
   }
@@ -95,6 +108,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   @override
   void dispose() {
     widget.controller.removeListener(_onChanged);
+    _scroll.removeListener(_onScroll);
     widget.controller.closeSession();
     _input.dispose();
     _scroll.dispose();
@@ -102,8 +116,29 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   }
 
   /// 控制器状态变化时重建（相位 / 增量 / 错误都从这里来）。
+  ///
+  /// 快照落地后做**一次**瞬移定位：判据 = 本会话 sid 尚未 snap 且 rounds 已有内容。
+  /// 放 postFrame 而非当场跳——列表刚 setState 还没布局，此刻 maxScrollExtent 是旧值。
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final SessionView? view = widget.controller.activeView;
+    if (view != null && view.rounds.isNotEmpty && _bottomSnappedSid != view.sid) {
+      _bottomSnappedSid = view.sid;
+      _scrollToBottom(animated: false);
+    }
+    setState(() {});
+  }
+
+  /// 滚动位置变化时更新「一键到底」按钮显隐。
+  ///
+  /// 阈值 96px（约一条消息的身高）：离底不到一条消息时按钮不冒出来打扰；
+  /// 真翻上去看历史才出现。只在布尔翻转时 setState，避免每帧重建整页。
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final double remaining =
+        _scroll.position.maxScrollExtent - _scroll.position.pixels;
+    final bool away = remaining > 96;
+    if (away != _awayFromBottom) setState(() => _awayFromBottom = away);
   }
 
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
@@ -150,15 +185,34 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _scrollToBottom();
   }
 
-  /// 等一帧布局完成再滚到底（新消息上屏后才拿得到真实的最大滚动位置）。
-  void _scrollToBottom() {
+  /// 滚到底（**唯一目标读取点**：`maxScrollExtent` 只在这里取一次）。
+  ///
+  /// - [animated] = false：打开会话快照落地后的瞬移定位，不能有动画（否则用户看见
+  ///   页面从顶滑到底，像被拽了一把）；发送后 / 一键到底用 true 保留滚动反馈。
+  /// - 等一帧布局完成再滚：新消息上屏后才拿得到真实的最大滚动位置。
+  void _scrollToBottom({bool animated = true}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
+      if (!_scroll.hasClients) return;
+      final double target = _scroll.position.maxScrollExtent;
+      if (animated) {
         _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
+          target,
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOut,
         );
+      } else {
+        _scroll.jumpTo(target);
+        // 首帧的 maxScrollExtent 是 ListView 对未构建 item 的估算高度；Markdown 正文
+        // 上屏后真实高度变大，底部会「往下长」。补一帧用稳定后的位置再贴一次，
+        // 否则长会话打开时停在估算底上方，看起来像「拉不到底」。两帧间隔不足一帧，
+        // 用户来不及干预；snap 仍按 sid 只做一次（这组补帧是同一次 snap 的延续）。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!_scroll.hasClients) return;
+          final double settled = _scroll.position.maxScrollExtent;
+          if ((settled - _scroll.position.pixels).abs() > 1) {
+            _scroll.jumpTo(settled);
+          }
+        });
       }
     });
   }
@@ -228,21 +282,50 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ),
             ),
           Expanded(
-            child: _isDraft && view == null
-                // 草稿页不是「加载中」：宿主上还没有这个会话，转圈会误导成正在打开
-                ? _DraftHint(role: widget.draftRole)
-                : view == null
-                ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
-                    controller: _scroll,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    itemCount: view.rounds.length,
-                    itemBuilder: (BuildContext context, int index) => RoundCard(
-                      round: view.rounds[index],
-                      // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
-                      sessionRole: recordedRole,
+            // Stack 而非在 Column 里多插一行：按钮浮在列表上、紧贴输入区上沿，
+            // 不占列表高度（插一行会把消息区压短，且按钮消失时页面会跳动）。
+            child: Stack(
+              children: <Widget>[
+                Positioned.fill(
+                  child: _isDraft && view == null
+                      // 草稿页不是「加载中」：宿主上还没有这个会话，转圈会误导成正在打开
+                      ? _DraftHint(role: widget.draftRole)
+                      : view == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : ListView.builder(
+                          // 稳定定位 key：正文里的 MarkdownBody 也可能自带 Scrollable，
+                          // 组件测试按类型找会命中多个；此处给会话消息流一个唯一锚。
+                          key: const ValueKey<String>('session-rounds-scroll'),
+                          controller: _scroll,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          itemCount: view.rounds.length,
+                          itemBuilder: (BuildContext context, int index) => RoundCard(
+                            round: view.rounds[index],
+                            // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
+                            sessionRole: recordedRole,
+                            // 形态分叉唯一判据：宿主下发的宝会话指针（手机零推断、不靠标题猜）。
+                            // 用当前 _sid 而非 widget.sid：草稿页首条发送后会换成真实 sid。
+                            form: _sid == widget.controller.assistantSid
+                                ? RoundForm.assistant
+                                : RoundForm.self,
+                          ),
+                        ),
+                ),
+                // 一键到底：只在离底超过阈值时显形（在底部时是死键，不显示）。
+                // 两种形态共用——这是「滚动位置」不是「会话形态」的职责，不分叉。
+                if (_awayFromBottom)
+                  Positioned(
+                    right: 12,
+                    bottom: 8,
+                    child: FloatingActionButton.small(
+                      heroTag: null, // 匿名 hero，避免多实例共享页面时 hero 冲突
+                      onPressed: () => _scrollToBottom(),
+                      tooltip: '拉到底部',
+                      child: const Icon(Icons.keyboard_arrow_down),
                     ),
                   ),
+              ],
+            ),
           ),
           // 提问卡贴着输入区：顶部固定会挤压正文阅读区，且离「动手的地方」更远
           if (view?.questions.isNotEmpty ?? false)
@@ -619,19 +702,61 @@ class _QuestionCardState extends State<QuestionCard> {
   return none;
 }
 
+/// 轮次底栏时间：ISO 8601 起点 ts → 本地时区 `HH:MM`（与 PC `fmtTime` 同口径）。
+///
+/// 真源对齐：PC 端 `roundFooterView` 取 `lastUserTs`（本轮用户输入 ts）→ `dataset.ts` →
+/// `fmtTime`；宿主的 `toRoundView` 把同一事实写成 `createdAt = userMessage.timestamp`。
+/// 所以这里读 `round['createdAt']`，不拿 `completedAt`（生成中是 undefined）也不拿手机当前时间
+/// （那是「看到的时刻」，不是「提问的时刻」）。空串 / 非法格式返回 null = 底栏不显示该行。
+String? _clockTime(Object? raw) {
+  if (raw is! String) return null;
+  final DateTime? at = DateTime.tryParse(raw)?.toLocal();
+  if (at == null) return null;
+  return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+}
+
+/// 整链复制文本：本轮用户提问 + 本轮全部回答正文，空行分隔。
+///
+/// 对齐 PC `roundFooterView.ts` 的 `roundChainText`：复制的是**本轮**问答的原始
+/// Markdown，不是整个会话所有轮次（那是另一个动作，PC 没有）。各段 trim 后过滤空段，
+/// 与宿主「空段不进链」口径一致；两段都空返回空串（不往剪贴板塞空白）。
+String _roundChainText(String userText, String assistantText) {
+  final List<String> parts = <String>[
+    if (userText.trim().isNotEmpty) userText.trim(),
+    if (assistantText.trim().isNotEmpty) assistantText.trim(),
+  ];
+  return parts.join('\n\n');
+}
+
+/// 轮卡片形态（与 PC `body[data-form]` 同构：**一套组件两种形态**，不复制两份渲染代码）。
+///
+/// - [self]：工作会话。身份行 + 过程时间线 + 正文全宽平铺；工程操作面完整。
+/// - [assistant]：memora 宝。微信心智——过程轨迹整段隐藏、每轮身份行隐藏
+///   （PC 唯例外「主动开口」标记不下发到手机，故手机一律隐藏）、正文走灰底圆角卡片。
+///   底栏复制整链保留（PC 助手形态也有，只是 hover 才显；手机无 hover 恒显）。
+enum RoundForm { self, assistant }
+
 /// 一轮对话卡片（用户消息 + 身份行 + 过程时间线 + 助手正文；裁剪时如实标注）。
 ///
 /// 为什么公开而不是私有：渲染顺序是本轮真机回归的焦点（「思考」曾跑到身份行上面），
 /// 需要组件级测试直接 lock 顺序，走整页 pump 会被 `initState` 的视图重置打断。
 class RoundCard extends StatelessWidget {
   /// 构造轮卡片。
-  const RoundCard({super.key, required this.round, required this.sessionRole});
+  const RoundCard({
+    super.key,
+    required this.round,
+    required this.sessionRole,
+    this.form = RoundForm.self,
+  });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
   final Map<String, Object?> round;
 
   /// 会话级角色名（本轮 meta 被裁剪掉时兜底；null = 不知道该说谁）。
   final String? sessionRole;
+
+  /// 形态：工作会话（self，默认）/ memora 宝（assistant）。分叉信号来自宿主的 assistantSid。
+  final RoundForm form;
 
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
@@ -654,6 +779,12 @@ class RoundCard extends StatelessWidget {
         : const <Object?>[];
     final ({String? role, String? llm}) identity = _roundIdentity(round);
     final String roleLabel = identity.role ?? sessionRole ?? 'Memora';
+    // 底栏时间只在本轮有合法起点 ts 时才算出来；空 ts / 非法格式 = null（不显示）。
+    final String? clock = _clockTime(round['createdAt']);
+    // 整链文本在 build 期算一次：底栏复制按钮消费；空串时不建按钮（不往剪贴板塞空白）。
+    final String chainText = _roundChainText(userText, assistantText);
+    // 形态分叉单点：assistant = memora 宝微信心智（隐藏身份行与过程轨迹、正文包卡片）。
+    final bool isAssistant = form == RoundForm.assistant;
     return Padding(
       // 轮与轮的间距放大：长对话里靠留白分轮，不靠分隔线（分隔线会碎片化长文）
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -661,61 +792,100 @@ class RoundCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           if (userText.isNotEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: colors.primaryContainer.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Text(userText, style: const TextStyle(height: 1.45)),
-            ),
-          const SizedBox(height: 6),
-          // 身份行必须在过程时间线**之前**：先说「谁在干活」，再说「在干什么」。
-          // 生成中也要出现（否则整轮只有过程、没有主语），所以不挂在「有正文」分支里。
-          Row(
-            children: <Widget>[
-              CircleAvatar(
-                radius: 9,
-                backgroundColor: colors.secondaryContainer,
-                child: Icon(
-                  Icons.smart_toy_outlined,
-                  size: 11,
-                  color: colors.onSecondaryContainer,
+            Align(
+              // 用户气泡右对齐（微信 / PC 同心智）：提问靠右、回答靠左，一眼分清谁在说。
+              // maxWidth 85%：留右侧空隙，长提问不铺满整屏（PC 用户气泡同档）。
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.85,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  // 用户气泡也用 SelectableText：长按可弹系统复制菜单，与助手正文同一套机制。
+                  // 不造自定义「长按复制按钮」——系统会出 Copy/Select all，自定义菜单是第二套并会与它打架。
+                  child: SelectableText(userText, style: const TextStyle(height: 1.45)),
                 ),
               ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  roleLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                    color: colors.outline,
-                    fontWeight: FontWeight.w600,
+            ),
+          // 身份行只在工作会话显形（PC 助手形态隐藏普通回答的来源标签；手机无 proactive
+          // 标记，一律隐藏）。身份行必须在过程时间线**之前**：先说「谁在干活」再说「在干什么」。
+          // 生成中也要出现（否则整轮只有过程、没有主语），所以不挂在「有正文」分支里。
+          if (!isAssistant) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                CircleAvatar(
+                  radius: 9,
+                  backgroundColor: colors.secondaryContainer,
+                  child: Icon(
+                    Icons.smart_toy_outlined,
+                    size: 11,
+                    color: colors.onSecondaryContainer,
                   ),
                 ),
-              ),
-              if (identity.llm != null)
+                const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    ' · ${identity.llm}',
+                    roleLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(
-                      context,
-                    ).textTheme.labelSmall?.copyWith(color: colors.outline),
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colors.outline,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
-            ],
-          ),
+                if (identity.llm != null)
+                  Flexible(
+                    child: Text(
+                      ' · ${identity.llm}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(
+                        context,
+                      ).textTheme.labelSmall?.copyWith(color: colors.outline),
+                    ),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 6),
-          // 过程时间线在正文之前：生成中时正文还没到，过程是唯一「它在干活」的证据
-          if (processEvents.isNotEmpty) ProcessTimeline(events: processEvents),
+          // 过程时间线只在工作会话显形（PC 助手形态整段 CSS 隐藏：发送即脱手，过程不上屏）。
+          // 生成中时正文还没到，过程是唯一「它在干活」的证据——但这条只对 self 成立。
+          if (!isAssistant && processEvents.isNotEmpty)
+            ProcessTimeline(events: processEvents),
           if (assistantText.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
-            // 行高 1.55：正文是要读的，默认行距在手机上偏挤
-            SelectableText(assistantText, style: const TextStyle(height: 1.55)),
+            // 助手正文走 Markdown 渲染（对齐 PC webview）：粗体 / 列表 / 代码块不再裸着显示
+            // `**` 星号。selectable=true 保留系统长按复制菜单——不因渲染富文本丢掉复制能力。
+            // 样式说明：不传 styleSheet。markdown_plus 的 MarkdownStyleSheet.fromTheme
+            // 收 SDK `flutter/material` 的 ThemeData，与本仓 `material_ui` 的同名类型不同源
+            // （实测类型错误），手造整套 styleSheet 又是第二份样式真源——故走包默认主题。
+            if (isAssistant)
+              // 宝页：灰底圆角卡片（PC 助手窗微信心智），右留空不铺满；正文组件与 self 同一份。
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.88,
+                  ),
+                  child: Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: MarkdownBody(data: assistantText, selectable: true),
+                  ),
+                ),
+              )
+            else
+              MarkdownBody(data: assistantText, selectable: true),
           ] else if (running)
             Text('生成中…', style: TextStyle(color: colors.outline)),
           if (truncated) ...<Widget>[
@@ -723,6 +893,48 @@ class RoundCard extends StatelessWidget {
             Text(
               '（这一轮内容过长，移动端只显示截断后的部分）',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+            ),
+          ],
+            // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
+            // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
+            // ts 缺失 / 非法只显示复制按钮，不拿当前时间冒充。
+            if (chainText.isNotEmpty || clock != null) ...<Widget>[
+            // 底栏间距两种形态共用：真机反馈工作会话与宝会话应对齐，间距是滚动/布局职责，
+            // 不是会话形态职责——不分叉就是少一处判据。
+            const SizedBox(height: 4),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (chainText.isNotEmpty)
+                  // 复制动作单点：两种形态共用同一个 onTap。
+                  // 不用 IconButton：Material3 的 minimumSize 会覆盖 tightFor，按钮实际占
+                  // 28 宽，图标居中后缝隙不可控。Tooltip + GestureDetector + Padding(4)
+                  // 让视觉宽=图标宽（左内缩 4），同时保留 24×24 点击热区。
+                  Tooltip(
+                    message: '复制整轮问答',
+                    child: GestureDetector(
+                      onTap: () =>
+                          Clipboard.setData(ClipboardData(text: chainText)),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.copy_outlined,
+                          size: 16,
+                          color: colors.outline,
+                        ),
+                      ),
+                    ),
+                  ),
+                // 图标与时间留一点缝（6px）：不紧贴死也不散开。
+                if (clock != null) const SizedBox(width: 2),
+                if (clock != null)
+                  Text(
+                    clock,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                      color: colors.outline,
+                    ),
+                  ),
+              ],
             ),
           ],
         ],

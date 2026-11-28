@@ -2,7 +2,7 @@
     <!-- 访问局域网内的 memora 宿主（mTLS over wss）；debug/profile 清单自带，release 必须显式声明 -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="memora_mobile"
+        android:label="memora"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

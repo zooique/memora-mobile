@@ -22,6 +22,27 @@ import '../transport/pinned_tls_client.dart';
 // 过程事件增量合并判据（纯函数，可离线单测；控制器只负责接线）
 import 'process_event_merge.dart';
 
+/// 手机端保留的会话轮次窗口：对齐 PC `historyLoad.MAX_HISTORY_ROUNDS = 60`。
+///
+/// 为什么在消费侧而不是宿主裁剪点：宿主设计 §6.4 的契约是「快照全量替换本地轮次」，
+/// 改宿主就要重建用户正在用的 dist + 改双端门禁，代价远大于收益。消费侧只是「全量替换
+/// 后按窗口取尾部」，仍是同一份真相、不合并、不叠加，零协议改动。
+/// 更早的历史 PC 同样不下发（PC 也截断到 60 轮）——手机不另造「懒加载」协议帧。
+const int MOBILE_RECENT_ROUNDS = 60;
+
+/// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
+///
+/// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
+/// 「整段替换」语义保持一致，不让调用方拿到与快照同源的可变引用。
+List<Map<String, Object?>> recentRoundsWindow(List<Map<String, Object?>> rounds) {
+  if (rounds.length <= MOBILE_RECENT_ROUNDS) {
+    return List<Map<String, Object?>>.of(rounds);
+  }
+  return List<Map<String, Object?>>.of(
+    rounds.sublist(rounds.length - MOBILE_RECENT_ROUNDS),
+  );
+}
+
 /// 连接状态（UI 只渲染它，不自行推断）。
 enum BridgeConnectionStatus {
   /// 未连接（没有进行中的连接）。
@@ -100,8 +121,14 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 当前档案（未导入 = null）。
   PairingProfile? profile;
 
-  /// 会话列表（宿主顺序；已归档与助手会话已剔除）。
+  /// 会话列表（宿主顺序；只剔除助手会话，留存档保留给主页分档）。
+  ///
+  /// 为什么不再剔除 archived：契约的 `archivedIds` 注释本就写明「保留供筛选」，
+  /// 主页三档互斥视图正要用它；归属判据收在 `session_groups.dart` 一处（不在此过滤）。
   List<SessionSummary> sessions = const <SessionSummary>[];
+
+  /// 留存区标记（宿主下发；分档判据的真源，不是手机推断）。
+  Set<String> archivedIds = const <String>{};
 
   /// 助手（宝）会话 id（宿主下发；主页「Memora 宝」入口的唯一来源）
   ///
@@ -245,6 +272,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       // 列表拉不回来 = 这条连接实际已不可用；继续显示「已连接」就是谎报
       await _closeClient();
       sessions = const <SessionSummary>[];
+      archivedIds = const <String>{};
       status = BridgeConnectionStatus.failed;
       error = _describeError(refreshError);
     }
@@ -320,6 +348,7 @@ final class BridgeConnectionController extends ChangeNotifier {
   Future<void> disconnect() async {
     await _closeClient();
     sessions = const <SessionSummary>[];
+    archivedIds = const <String>{};
     assistantSid = null;
     status = BridgeConnectionStatus.idle;
     _notify();
@@ -448,6 +477,7 @@ final class BridgeConnectionController extends ChangeNotifier {
     await store?.clear();
     profile = null;
     sessions = const <SessionSummary>[];
+    archivedIds = const <String>{};
     assistantSid = null;
     status = BridgeConnectionStatus.idle;
     error = null;
@@ -499,11 +529,12 @@ final class BridgeConnectionController extends ChangeNotifier {
     _notify();
   }
 
-  /// 把会话列表应答落进 [sessions]（剔除已归档与助手会话；两处调用共用一份判据）。
+  /// 把会话列表应答落进 [sessions]（只剔除助手会话；留存档保留给主页分档）。
+  ///
+  /// 两处调用（首连 / 下拉刷新）共用这一份判据；分组交给 `session_groups.dart`。
   void _applySessionList(SessionListOkFrame list) {
-    final Set<String> archived = list.archivedIds.toSet();
+    archivedIds = list.archivedIds.toSet();
     sessions = list.sessions
-        .where((SessionSummary item) => !archived.contains(item.sessionId))
         .where((SessionSummary item) => item.sessionId != list.assistantSid)
         .toList(growable: false);
     assistantSid = list.assistantSid;
@@ -604,7 +635,9 @@ final class BridgeConnectionController extends ChangeNotifier {
   void _applySnapshot(SnapshotFrame snapshot) {
     final SessionView? view = activeView;
     if (view == null || view.sid != snapshot.sid) return;
-    view.rounds = List<Map<String, Object?>>.of(snapshot.rounds);
+    // 快照仍是全量替换（不合并、不叠加旧轮），只在消费侧取尾部窗口：
+    // 与 PC historyLoad 的 60 轮口径对齐，避免长会话拖慢首屏与滚动。
+    view.rounds = recentRoundsWindow(snapshot.rounds);
     view.phase = snapshot.phase;
     // 提问随快照整体替换（快照是唯一可靠真相；不做增量合并，避免残留已答题目）
     view.questions = List<PendingQuestion>.of(snapshot.questions);

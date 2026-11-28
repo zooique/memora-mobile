@@ -19,6 +19,12 @@ dependencies:
   # Flutter 3.47 起 `package:flutter/material.dart` 被标记 deprecated，
   # 官方把 Material 组件拆成独立包 `material_ui`（publisher = flutter.dev，非第三方）。
   # 跟随官方迁移方向，不再 import 已废弃的 flutter/material.dart。
+  # 2026-11-28：助手正文从裸文本改富文本渲染（对齐 PC webview 的 Markdown 呈现）。
+  # 原 flutter_markdown 已被官方 discontinued，官方建议的继任者是本包；第三方维护
+  # （Foresight Mobile），已实测可在 material_ui 的 MaterialApp 下渲染（探针测试通过）。
+  # 注意：其 styleSheet.fromTheme 收 SDK flutter/material 的 ThemeData，与本仓 material_ui
+  # 同名类型不同源，故调用方不传 styleSheet、走包默认主题（不造第二份样式真源）。
+  flutter_markdown_plus: ^1.0.12
   material_ui: ^1.1.0
   # 2026-11-28 口径显式放宽（仅此一项）：Android / iOS 没有可用的环境变量来定位
   # 应用私有目录，必须走平台通道。选官方插件而非手写 MethodChannel——

@@ -1,9 +1,11 @@
-/// 主页 —— 单页聚合：宝入口 + 会话列表（按来源分组）+ 连接状态。
+/// 主页 —— 单页聚合：宝入口 + 会话列表（三档互斥）+ 连接状态。
 ///
 /// 为什么不是底部 tabbar：宝对话与工作会话是「两个目的地」，不是两套并列常驻功能；
 /// 入口会继续长（设备、审批、自动化），底部常驻导航会把空间吃死（2026-11-28 拍板）。
+/// 会话列表内的三档切换 != 底部导航 tabbar：前者只是「看哪一组」，后者是常驻目的地。
 ///
-/// 分组判据用宿主的 `origin` 字段（`hosted` = 宝创建 / 派发），不靠标题猜、不在手机端另立概念。
+/// 分组判据用宿主的 `origin` + `archivedIds`（`hosted` = 宝创建 / 派发），不靠标题猜；
+/// 唯一实现在 `session_groups.dart`（对齐 PC `historyMenuView.groupOfSession`）。
 library;
 
 import 'dart:async';
@@ -13,6 +15,7 @@ import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
 import 'session_detail_page.dart';
+import 'session_groups.dart';
 
 /// 主页视图（由 `HomePage` 持有控制器并注入导航回调）。
 class HomeView extends StatefulWidget {
@@ -34,6 +37,11 @@ class HomeView extends StatefulWidget {
 
 /// [HomeView] 的状态：订阅控制器 + 分组渲染。
 class _HomeViewState extends State<HomeView> {
+  /// 当前展示的会话档（三档互斥；默认「会话记录」，对齐 PC historyMenuView 的 recent）。
+  ///
+  /// 状态留在本页而非控制器：切档只是看哪一组，不是连接状态，断线重连后仍应停在你选的档。
+  SessionGroup _group = SessionGroup.recent;
+
   @override
   void initState() {
     super.initState();
@@ -129,10 +137,13 @@ class _HomeViewState extends State<HomeView> {
   @override
   Widget build(BuildContext context) {
     final BridgeConnectionController controller = widget.controller;
-    final List<SessionSummary> mine =
-        controller.sessions.where((SessionSummary item) => item.origin != 'hosted').toList();
-    final List<SessionSummary> hosted =
-        controller.sessions.where((SessionSummary item) => item.origin == 'hosted').toList();
+    // 分档判据单点：controller 现在保留全量（含留存档），这里按唯一纯函数切成互斥三组。
+    final SessionGrouped groups = partitionSessions(controller.sessions, controller.archivedIds);
+    final List<SessionSummary> current = switch (_group) {
+      SessionGroup.recent => groups.recent,
+      SessionGroup.archived => groups.archived,
+      SessionGroup.hosted => groups.hosted,
+    };
     return Scaffold(
       appBar: AppBar(
         title: const Text('Memora'),
@@ -154,24 +165,28 @@ class _HomeViewState extends State<HomeView> {
           children: <Widget>[
             if (controller.error != null) _ErrorBanner(message: controller.error!),
             _AssistantEntry(controller: controller, onOpen: _openSession),
-            if (controller.sessions.isEmpty) _EmptySessions(controller: controller),
-            if (mine.isNotEmpty) ...<Widget>[
-              const _SectionHeader('我的会话'),
-              ...mine.map(
-                (SessionSummary item) => _SessionTile(
-                  session: item,
-                  onTap: () => _openSession(item.sessionId, item.title),
-                ),
+            // 整机空态（没连上 / PC 上没有会话）优先于分档：此时切档没有意义。
+            if (controller.sessions.isEmpty)
+              _EmptySessions(controller: controller)
+            else ...<Widget>[
+              _SessionTabs(
+                current: _group,
+                counts: <SessionGroup, int>{
+                  SessionGroup.recent: groups.recent.length,
+                  SessionGroup.archived: groups.archived.length,
+                  SessionGroup.hosted: groups.hosted.length,
+                },
+                onChanged: (SessionGroup group) => setState(() => _group = group),
               ),
-            ],
-            if (hosted.isNotEmpty) ...<Widget>[
-              const _SectionHeader('宝派发的会话'),
-              ...hosted.map(
-                (SessionSummary item) => _SessionTile(
-                  session: item,
-                  onTap: () => _openSession(item.sessionId, item.title),
+              if (current.isEmpty)
+                const _EmptyGroup()
+              else
+                ...current.map(
+                  (SessionSummary item) => _SessionTile(
+                    session: item,
+                    onTap: () => _openSession(item.sessionId, item.title),
+                  ),
                 ),
-              ),
             ],
           ],
         ),
@@ -276,22 +291,88 @@ class _AssistantEntry extends StatelessWidget {
   }
 }
 
-/// 分组标题。
-class _SectionHeader extends StatelessWidget {
-  /// 构造分组标题。
-  const _SectionHeader(this.label);
+/// 三档互斥切换器（对齐 PC `historyMenuView` 的 `session-tabs`）。
+///
+/// 数量徽标直接取分区结果，不在这里另算一遍——算两次就会多一处判据。
+class _SessionTabs extends StatelessWidget {
+  /// 构造三档切换器。
+  const _SessionTabs({
+    required this.current,
+    required this.counts,
+    required this.onChanged,
+  });
 
-  /// 标题文本。
-  final String label;
+  /// 当前档。
+  final SessionGroup current;
+
+  /// 每档条目数（由 `partitionSessions` 结果派生）。
+  final Map<SessionGroup, int> counts;
+
+  /// 切档回调。
+  final void Function(SessionGroup) onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: <Widget>[
+          for (final SessionGroup group in SessionGroup.values)
+            Expanded(
+              child: InkWell(
+                onTap: () => onChanged(group),
+                borderRadius: BorderRadius.circular(9),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: group == current ? colors.surface : null,
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: Text(
+                    '${_groupLabel(group)} ${counts[group] ?? 0}',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                      color: group == current ? colors.primary : colors.outline,
+                      fontWeight: group == current ? FontWeight.w700 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 档位可见名（对齐 PC：Sessions / Retained / Assistant-created）。
+String _groupLabel(SessionGroup group) => switch (group) {
+  SessionGroup.recent => '会话记录',
+  SessionGroup.archived => '留存区',
+  SessionGroup.hosted => '宝派发的',
+};
+
+/// 某一档为空（整机空态由 [_EmptySessions] 负责，这里只说这一档没会话）。
+class _EmptyGroup extends StatelessWidget {
+  /// 构造空档提示。
+  const _EmptyGroup();
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
-      child: Text(
-        label,
-        style: Theme.of(context).textTheme.titleSmall?.copyWith(
-          color: Theme.of(context).colorScheme.outline,
+      padding: const EdgeInsets.symmetric(vertical: 32),
+      child: Center(
+        child: Text(
+          '这一档还没有会话',
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: Theme.of(context).colorScheme.outline,
+          ),
         ),
       ),
     );
