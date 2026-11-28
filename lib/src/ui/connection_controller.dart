@@ -21,6 +21,8 @@ import '../transport/pairing_profile.dart';
 import '../transport/pinned_tls_client.dart';
 // 过程事件增量合并判据（纯函数，可离线单测；控制器只负责接线）
 import 'process_event_merge.dart';
+// 新会话标题落定：有界重拉宿主列表，判据单点且不造第二份标题真源
+import 'session_naming_probe.dart';
 
 /// 手机端保留的会话轮次窗口：对齐 PC `historyLoad.MAX_HISTORY_ROUNDS = 60`。
 ///
@@ -158,6 +160,29 @@ final class BridgeConnectionController extends ChangeNotifier {
 
   /// 是否已释放（dispose 后不再 notify，避免「setState after dispose」）。
   bool _disposed = false;
+
+  /// 新会话标题落定探针（只跟踪本端新建并发过首条的 sid；其余会话零开销）。
+  ///
+  /// 列表读口 / 落地口都指向本控制器的现有真源：不另存标题副本、不新增协议帧。
+  late final SessionNamingProbe _namingProbe = SessionNamingProbe(
+    readList: () => _client!.requestSessionList(),
+    // 必须广播：落地口只换数据不 notify 的话，主页卡片与详情页标题都停在旧值
+    onList: (SessionListOkFrame list) {
+      _applySessionList(list);
+      _notify();
+    },
+  );
+
+  /// 取宿主下发的会话标题（详情页标题跟随的**唯一读口**，与列表卡片同源）。
+  ///
+  /// 没有该项（本地即时插入但宿主列表尚未到达）时返回 null，调用方保留既有标题，
+  /// 不能用 sid / 占位串冒充事实。
+  String? titleFor(String sid) {
+    for (final SessionSummary item in sessions) {
+      if (item.sessionId == sid) return item.title;
+    }
+    return null;
+  }
 
   /// App 启动时恢复档案。
   ///
@@ -311,6 +336,9 @@ final class BridgeConnectionController extends ChangeNotifier {
         ),
         ...sessions,
       ];
+      // 登记「待落定」：创建回执标题是宿主读侧占位，首轮问答后内核异步写 autoName。
+      // 这里只记调度标记（sid → 占位标题），不是标题副本；真源仍是宿主列表。
+      _namingProbe.track(created.sid, created.title);
       error = null;
       _notify();
       return created;
@@ -438,6 +466,9 @@ final class BridgeConnectionController extends ChangeNotifier {
       );
       // 宿主受理后由它推 status / 正文增量；这里不乐观改相位（不猜 PC 的裁决）
       client.sendRaw(frame.toWireJson());
+      // 首条落定跟踪：只对本端新建会话生效（未 track 的 sid 探针直接早退）。
+      //  与内核 SessionNamer 的 fire-and-forget 同口径 —— 不在发送当刻猜标题。
+      _namingProbe.start(view.sid);
       view.error = null;
       _notify();
       return true;
@@ -488,6 +519,7 @@ final class BridgeConnectionController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _namingProbe.dispose();
     unawaited(_closeClient());
     super.dispose();
   }
@@ -560,6 +592,8 @@ final class BridgeConnectionController extends ChangeNotifier {
 
   /// 关闭现有连接（幂等；失败不打断新连接流程）。
   Future<void> _closeClient() async {
+    // 连接没了，在途的标题探查也失效：静默撤销，不用过期列表覆盖新连接的事实
+    _namingProbe.cancelAll();
     await _frameSub?.cancel();
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上

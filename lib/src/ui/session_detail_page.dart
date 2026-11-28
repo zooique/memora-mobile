@@ -121,6 +121,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 放 postFrame 而非当场跳——列表刚 setState 还没布局，此刻 maxScrollExtent 是旧值。
   void _onChanged() {
     if (!mounted) return;
+    // 标题跟随宿主列表的同一份事实：新会话首轮后内核异步命名，控制器有界重拉列表，
+    // 这里只从单一读口取已落地标题；列表尚未到达时保留既有标题，不拿 sid 冒充事实。
+    if (_sid.isNotEmpty) {
+      final String? landed = widget.controller.titleFor(_sid);
+      if (landed != null && landed != _title) _title = landed;
+    }
     final SessionView? view = widget.controller.activeView;
     if (view != null && view.rounds.isNotEmpty && _bottomSnappedSid != view.sid) {
       _bottomSnappedSid = view.sid;
