@@ -39,6 +39,57 @@ final class AppendTextDeltaFrame extends WireFrame {
   final String text;
 }
 
+/// 本轮用户气泡增量帧（`t:"evt"`、`kind:"delta"`、`p.kind:"user_message"`）。
+///
+/// 字段真源：宿主 `remoteBridgeProtocol.buildUserMessageDeltaFrame`（唯一构造点），
+/// 载荷 `userMessage` 逐字透传 `RoundView.userMessage`，本类只校验共有必填字段
+/// （`content` / `timestamp`），不重塑消息对象——重塑即第二份 DTO。
+///
+/// 上屏时机：宿主在轮锚确立那一刻差分产出，不等任务结束；`createdAt` 与
+/// `userMessage.timestamp` 同源（对齐 `toRoundView`），空 ts 不猜本机时间。
+final class UserMessageDeltaFrame extends WireFrame {
+  const UserMessageDeltaFrame({
+    required this.sid,
+    required this.seq,
+    required this.roundId,
+    required this.userMessage,
+    required this.createdAt,
+  });
+
+  /// 从 `evt(delta)` 封套构造；缺必填字段即抛 [FrameFormatException]。
+  factory UserMessageDeltaFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final payload = _requirePayload(envelope);
+    final userMessage = _requireMap(payload, 'userMessage');
+    _requireString(userMessage, 'content');
+    final timestamp = _requireString(userMessage, 'timestamp');
+    final Object? rawCreatedAt = payload['createdAt'];
+    return UserMessageDeltaFrame(
+      sid: _requireString(envelope, 'sid'),
+      seq: _requireInt(envelope, 'seq'),
+      roundId: _requireString(payload, 'roundId'),
+      userMessage: userMessage,
+      createdAt: rawCreatedAt is String && rawCreatedAt.isNotEmpty
+          ? rawCreatedAt
+          : timestamp,
+    );
+  }
+
+  /// 会话定址。
+  final String sid;
+
+  /// 增量水位（封套序号）。
+  final int seq;
+
+  /// 流内轮身份（宿主 `RoundView.id`）。
+  final String roundId;
+
+  /// 宿主逐字透传的用户消息对象。
+  final Map<String, Object?> userMessage;
+
+  /// 轮起点 ts（缺省回落 `userMessage.timestamp`）。
+  final String createdAt;
+}
+
 /// 过程事件增量帧（`t:"evt"`、`kind:"delta"`、`p.kind:"process_event"`）。
 ///
 /// 字段真源：宿主 `remoteBridgeProtocol.buildProcessEventDeltaFrame`（唯一构造点）

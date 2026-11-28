@@ -21,6 +21,8 @@ import '../transport/pairing_profile.dart';
 import '../transport/pinned_tls_client.dart';
 // 过程事件增量合并判据（纯函数，可离线单测；控制器只负责接线）
 import 'process_event_merge.dart';
+// 用户气泡增量合并判据（纯函数，可离线单测；控制器只负责接线）
+import 'user_message_merge.dart';
 // 新会话标题落定：有界重拉宿主列表，判据单点且不造第二份标题真源
 import 'session_naming_probe.dart';
 
@@ -36,7 +38,9 @@ const int MOBILE_RECENT_ROUNDS = 60;
 ///
 /// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
 /// 「整段替换」语义保持一致，不让调用方拿到与快照同源的可变引用。
-List<Map<String, Object?>> recentRoundsWindow(List<Map<String, Object?>> rounds) {
+List<Map<String, Object?>> recentRoundsWindow(
+  List<Map<String, Object?>> rounds,
+) {
   if (rounds.length <= MOBILE_RECENT_ROUNDS) {
     return List<Map<String, Object?>>.of(rounds);
   }
@@ -73,8 +77,8 @@ final class SessionView {
     required this.rounds,
     List<ConfirmAttentionFrame>? attention,
     List<PendingQuestion>? questions,
-  })  : attention = attention ?? <ConfirmAttentionFrame>[],
-        questions = questions ?? <PendingQuestion>[];
+  }) : attention = attention ?? <ConfirmAttentionFrame>[],
+       questions = questions ?? <PendingQuestion>[];
 
   /// 会话定址。
   final String sid;
@@ -104,7 +108,8 @@ final class SessionView {
   bool get hasQuestions => questions.isNotEmpty;
 
   /// 是否有待裁决审批（此时宿主拒绝 send，输入框也应禁用）。
-  bool get isConfirmPending => phase == 'confirm-pending' || attention.isNotEmpty;
+  bool get isConfirmPending =>
+      phase == 'confirm-pending' || attention.isNotEmpty;
 }
 
 /// 连接控制器（一个 App 实例一份）。
@@ -248,7 +253,10 @@ final class BridgeConnectionController extends ChangeNotifier {
       return;
     }
     try {
-      profile = await profileStore.saveFromLink(link, deviceName: _defaultDeviceName());
+      profile = await profileStore.saveFromLink(
+        link,
+        deviceName: _defaultDeviceName(),
+      );
     } on FileSystemException catch (saveError) {
       // 写盘失败不该让按钮「静默没反应」：退回内存档案先连，再如实告知不会保存
       profile = PairingProfile(
@@ -268,6 +276,7 @@ final class BridgeConnectionController extends ChangeNotifier {
     }
     await _connectSaved(passcode: link.passcode);
   }
+
   /// 用已保存的档案重连（之后每次启动 / 断线重连都走这里，**不需要口令**）。
   Future<void> reconnect() async {
     if (profile == null) {
@@ -312,7 +321,10 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// @param title 可选标题（null = 让宿主用默认标题）
   /// @param role 可选角色包名（null = 不指定，宿主走「用户默认 → 兜底包」链）
   /// @returns 宿主回执；失败 = null
-  Future<SessionCreatedFrame?> createSession({String? title, String? role}) async {
+  Future<SessionCreatedFrame?> createSession({
+    String? title,
+    String? role,
+  }) async {
     final BridgeClient? client = _client;
     if (client == null) {
       error = '还没有连上 PC。';
@@ -320,7 +332,10 @@ final class BridgeConnectionController extends ChangeNotifier {
       return null;
     }
     try {
-      final SessionCreatedFrame created = await client.createSession(title: title, role: role);
+      final SessionCreatedFrame created = await client.createSession(
+        title: title,
+        role: role,
+      );
       // 手机只能建「用户自助」会话：出生来源恒为 user（与宿主 createSession 缺省同口径），
       // 因此这里用 user 做分组是事实而非猜测；其余字段给最小的即时值，刷新时被覆盖。
       // 角色名用回执里的**宿主实际落成值**，不用自己选的名字（可能被宿主回落成默认包）。
@@ -387,7 +402,11 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 失败不抛出：错误写进 [SessionView.error]，详情页照常渲染（空态 + 原因），
   /// 不让「进会话」变成点了没反应。
   Future<void> openSession(String sid) async {
-    activeView = SessionView(sid: sid, phase: 'idle', rounds: <Map<String, Object?>>[]);
+    activeView = SessionView(
+      sid: sid,
+      phase: 'idle',
+      rounds: <Map<String, Object?>>[],
+    );
     _notify();
     final BridgeClient? client = _client;
     if (client == null) {
@@ -579,14 +598,16 @@ final class BridgeConnectionController extends ChangeNotifier {
   ///   若直接写 1，会把列表刷新得到的「2 个待审批」改错成 1。
   void _setPendingCount(String sid, int count, {bool onlyIfZero = false}) {
     bool changed = false;
-    sessions = sessions.map((SessionSummary item) {
-      if (item.sessionId != sid) return item;
-      final int current = item.pendingConfirmCount ?? 0;
-      if (onlyIfZero && current > 0) return item; // 已有准确值，不覆盖
-      if (current == count) return item; // 同值不重写，避免无关帧触发整页重建
-      changed = true;
-      return item.withPendingConfirmCount(count > 0 ? count : null);
-    }).toList(growable: false);
+    sessions = sessions
+        .map((SessionSummary item) {
+          if (item.sessionId != sid) return item;
+          final int current = item.pendingConfirmCount ?? 0;
+          if (onlyIfZero && current > 0) return item; // 已有准确值，不覆盖
+          if (current == count) return item; // 同值不重写，避免无关帧触发整页重建
+          changed = true;
+          return item.withPendingConfirmCount(count > 0 ? count : null);
+        })
+        .toList(growable: false);
     if (changed) _notify();
   }
 
@@ -638,6 +659,14 @@ final class BridgeConnectionController extends ChangeNotifier {
         // 相位离开 waiting(ask) 时宿主下发空 questions ⇒ 提问卡随帧消失
         view.questions = List<PendingQuestion>.of(status.questions);
         if (status.phase != 'confirm-pending') view.attention.clear();
+      case UserMessageDeltaFrame message when message.sid == view.sid:
+        // 轮锚确立即上屏用户气泡（不等任务结束）；幂等合并，收场快照仍整体覆盖
+        view.rounds = mergeUserMessage(
+          rounds: view.rounds,
+          roundId: message.roundId,
+          userMessage: message.userMessage,
+          createdAt: message.createdAt,
+        );
       case AppendTextDeltaFrame append when append.sid == view.sid:
         _appendText(view, append.roundId, append.text);
       case ProcessEventDeltaFrame delta when delta.sid == view.sid:
@@ -650,7 +679,9 @@ final class BridgeConnectionController extends ChangeNotifier {
         );
       case ConfirmAttentionFrame attention when attention.sid == view.sid:
         // 同一 requestId 不重复入列（宿主可能重发提醒）
-        if (!view.attention.any((item) => item.requestId == attention.requestId)) {
+        if (!view.attention.any(
+          (item) => item.requestId == attention.requestId,
+        )) {
           view.attention.add(attention);
         }
         view.phase = 'confirm-pending';
@@ -710,7 +741,8 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 把异常翻译成用户能懂的一句话（不暴露内部类型名）。
   String _describeError(Object error) {
     if (error is FormatException) return error.message;
-    if (error is BridgeErrorException) return _describeCode(error.code, error.message);
+    if (error is BridgeErrorException)
+      return _describeCode(error.code, error.message);
     if (error is TimeoutException) {
       return '连接超时：请确认手机与 PC 在同一局域网，且 PC 上的 memora 远程桥（lan 档）正在运行。';
     }
@@ -737,7 +769,9 @@ final class BridgeConnectionController extends ChangeNotifier {
       case 'no_session':
         return '这个会话在 PC 上已不存在（可能被删除），回列表刷新一下。';
       default:
-        return message == null || message.isEmpty ? '宿主拒绝了请求：$code' : '宿主拒绝了请求：$code（$message）';
+        return message == null || message.isEmpty
+            ? '宿主拒绝了请求：$code'
+            : '宿主拒绝了请求：$code（$message）';
     }
   }
 
@@ -750,7 +784,9 @@ final class BridgeConnectionController extends ChangeNotifier {
   String _defaultDeviceName() {
     final String hostname = Platform.localHostname.trim();
     final bool hostnameUsable =
-        hostname.isNotEmpty && hostname != 'localhost' && hostname != '127.0.0.1';
+        hostname.isNotEmpty &&
+        hostname != 'localhost' &&
+        hostname != '127.0.0.1';
     if (!hostnameUsable) {
       if (Platform.isAndroid) return 'Android 手机';
       if (Platform.isIOS) return 'iPhone';
