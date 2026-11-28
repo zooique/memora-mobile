@@ -9,6 +9,8 @@
 ///     requestId，此时按相位只显示「等待审批」，需等下一张卡或到 PC 处理。
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
@@ -108,6 +110,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 onReject: () => widget.controller.answerConfirm(item.requestId, false),
               ),
             ),
+          if (view?.questions.isNotEmpty ?? false)
+            _QuestionCard(
+              // 题目集合变化即重建：旧作答不应带进新问题（slot 是稳定身份）
+              key: ValueKey<String>(
+                view!.questions.map((PendingQuestion item) => item.slot).join('|'),
+              ),
+              questions: view.questions,
+              onSubmit: (List<String> answers) {
+                // 失败原因由控制器写入 view.error（页面已有红条），此处不重复提示
+                unawaited(widget.controller.answerQuestion(answers));
+              },
+            ),
           Expanded(
             child: view == null
                 ? const Center(child: CircularProgressIndicator())
@@ -131,7 +145,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             ),
           _InputBar(
             controller: _input,
-            enabled: connected && view != null && !view.isRunning && !view.isConfirmPending,
+            enabled: connected &&
+                view != null &&
+                !view.isRunning &&
+                !view.isConfirmPending &&
+                !view.hasQuestions,
             hint: _inputHint(view, connected),
             onSend: _send,
           ),
@@ -145,6 +163,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (!connected) return '未连接 PC';
     if (view == null) return '正在载入会话…';
     if (view.isConfirmPending) return '等待审批：请先处理上方审批卡';
+    if (view.hasQuestions) return '等待回答：请先处理上方提问';
     if (view.isRunning) return '生成中… 结束后可继续输入';
     return '输入提示词，发送后由 PC 执行';
   }
@@ -247,6 +266,125 @@ class _AttentionCard extends StatelessWidget {
 }
 
 /// 一轮对话卡片（用户消息 + 助手正文；裁剪时如实标注）。
+/// 提问卡（`ask_user`）：逐题给选项 / 自由输入，统一提交。
+///
+/// 为什么统一提交而不是逐题即时发送：宿主 `answer` 一次收**整组** `answers`
+/// （按位次对应提问顺序），逐题发会在第一题就把后几题答成空串。
+class _QuestionCard extends StatefulWidget {
+  /// 构造提问卡。
+  const _QuestionCard({
+    super.key,
+    required this.questions,
+    required this.onSubmit,
+  });
+
+  /// 待答提问（顺序即答案位次）。
+  final List<PendingQuestion> questions;
+
+  /// 提交回调（`answers` 与 [questions] 一一对应）。
+  final ValueChanged<List<String>> onSubmit;
+
+  @override
+  State<_QuestionCard> createState() => _QuestionCardState();
+}
+
+class _QuestionCardState extends State<_QuestionCard> {
+  /// 每题的自由输入框（与 `questions` 同序）。
+  late List<TextEditingController> _custom;
+
+  /// 每题当前选中的选项（空串 = 未选）。
+  late List<String> _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _reset();
+  }
+
+  /// 按当前题目数量重建作答状态。
+  void _reset() {
+    for (final TextEditingController controller in _custom) {
+      controller.dispose();
+    }
+    _custom = widget.questions
+        .map((PendingQuestion _) => TextEditingController())
+        .toList(growable: false);
+    _selected = List<String>.filled(widget.questions.length, '');
+  }
+
+  @override
+  void dispose() {
+    for (final TextEditingController controller in _custom) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  /// 收集答案：自定义输入优先，否则用所选选项。
+  List<String> _collect() {
+    return List<String>.generate(widget.questions.length, (int index) {
+      final String custom = _custom[index].text.trim();
+      return custom.isNotEmpty ? custom : _selected[index];
+    });
+  }
+
+  /// 是否每题都已有答案（空答案会让内核收到空串，故前置拦截）。
+  bool get _complete => !_collect().any((String answer) => answer.isEmpty);
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      color: colors.tertiaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text('PC 端在等你回答', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            for (int index = 0; index < widget.questions.length; index++) ...<Widget>[
+              Text(widget.questions[index].question),
+              if (widget.questions[index].options.isNotEmpty)
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    for (final String option in widget.questions[index].options)
+                      ChoiceChip(
+                        label: Text(option),
+                        selected: _selected[index] == option,
+                        onSelected: (bool picked) => setState(() {
+                          _selected[index] = picked ? option : '';
+                          if (picked) _custom[index].clear();
+                        }),
+                      ),
+                  ],
+                ),
+              if (widget.questions[index].allowCustom ||
+                  widget.questions[index].options.isEmpty)
+                TextField(
+                  controller: _custom[index],
+                  decoration: const InputDecoration(hintText: '输入回答'),
+                  onChanged: (String _) => setState(() {}),
+                ),
+              if (index != widget.questions.length - 1) const Divider(),
+            ],
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton(
+                onPressed: _complete ? () => widget.onSubmit(_collect()) : null,
+                child: const Text('提交回答'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _RoundCard extends StatelessWidget {
   /// 构造轮卡片。
   const _RoundCard({required this.round});

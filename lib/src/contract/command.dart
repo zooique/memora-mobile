@@ -137,3 +137,45 @@ final class ConfirmAnswerCommandFrame extends WireFrame {
     'p': {'requestId': requestId, 'approved': approved},
   });
 }
+
+/// 构造一条 `answer` 上行命令（回答 `ask_user` 的提问）。
+///
+/// 契约真源：宿主 `remoteBridge.parseCommand` 的 `answer` 分支 → `readAnswers`
+/// 只认载荷键 `answers`（字符串数组；缺键 / 非数组 / 含非字符串 ⇒ `malformed` 并断连）。
+///
+/// ⚠️ **位次即语义**：宿主 `toInputMessage` 原样透传，不 trim、不过滤、不重排。
+/// 调用方必须严格按快照里 `questions` 的顺序生成 `answers`，缺项填空串而不得跳过，
+/// 否则答非所问且没有任何测试会红。
+AnswerCommandFrame buildAnswerCommandFrame({
+  required String rid,
+  required String sid,
+  required List<String> answers,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  return AnswerCommandFrame(rid: rid, sid: sid, answers: List<String>.unmodifiable(answers));
+}
+
+/// `answer` 上行帧（回答提问）。
+final class AnswerCommandFrame extends WireFrame {
+  const AnswerCommandFrame({required this.rid, required this.sid, required this.answers});
+
+  /// 请求号（宿主按它回 `cmd_ok`）。
+  final String rid;
+
+  /// 目标会话 id。
+  final String sid;
+
+  /// 作答（位次对应 `questions` 顺序）。
+  final List<String> answers;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+        't': 'cmd',
+        'ch': 'cmd',
+        'rid': rid,
+        'sid': sid,
+        'kind': 'answer',
+        'p': {'answers': answers},
+      });
+}

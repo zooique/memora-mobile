@@ -17,6 +17,7 @@ final class SnapshotFrame extends WireFrame {
     required this.phase,
     required this.pendingQueue,
     required this.rounds,
+    required this.questions,
   });
 
   /// 从 `evt` 封套构造；缺字段即抛 [FrameFormatException]。
@@ -30,6 +31,9 @@ final class SnapshotFrame extends WireFrame {
       phase: _requireString(state, 'phase'),
       pendingQueue: _requireStringList(payload, 'pendingQueue'),
       rounds: _requireMapList(payload, 'rounds'),
+      // 提问随 TurnState.waiting 携带（宿主 protocol.ts.PendingQuestionDto）；
+      // 缺失 / 非数组视为「无提问」，不是错误——绝大多数相位本来就没有该键
+      questions: parseQuestions(state),
     );
   }
 
@@ -50,6 +54,11 @@ final class SnapshotFrame extends WireFrame {
 
   /// 轮次列表（已由宿主 `remoteSnapshotTrim` 裁剪）；字段级模型待 golden fixture 后再补。
   final List<Map<String, Object?>> rounds;
+
+  /// 待回答提问（`state.questions`；空表 = 当前没有提问）。
+  ///
+  /// 快照是提问卡的**唯一可靠来源**：status 增量也可能携带，但重连 / 收场只保证快照。
+  final List<PendingQuestion> questions;
 }
 
 /// 下行错误帧（`t:"err"`）；`ch` 必带（§6.1 / §6.5）。
@@ -137,6 +146,7 @@ final class StatusDeltaFrame extends WireFrame {
     required this.seq,
     required this.state,
     required this.phase,
+    required this.questions,
   });
 
   factory StatusDeltaFrame.fromEnvelope(Map<String, Object?> envelope) {
@@ -147,6 +157,8 @@ final class StatusDeltaFrame extends WireFrame {
       seq: _requireInt(envelope, 'seq'),
       state: state,
       phase: _requireString(state, 'phase'),
+      // 相位转入 waiting(ask) 时增量也带 questions；与快照同一解析口径
+      questions: parseQuestions(state),
     );
   }
 
@@ -161,6 +173,9 @@ final class StatusDeltaFrame extends WireFrame {
 
   /// 相位字符串（`state.phase`）。
   final String phase;
+
+  /// 待回答提问（`state.questions`；空表 = 当前没有提问）。
+  final List<PendingQuestion> questions;
 }
 
 /// 水位可补回执（`t:"resume_ok"`；§6.7）。
@@ -202,6 +217,64 @@ final class ResetRequiredFrame extends WireFrame {
   }
 
   final String sid;
+}
+
+/// 待回答提问（`TurnState.waiting(ask)` 的 `questions` 元素）。
+///
+/// 字段真源：宿主 `protocol.ts.PendingQuestionDto`（形状唯一，不另立第二套）。
+final class PendingQuestion {
+  const PendingQuestion({
+    required this.slot,
+    required this.question,
+    required this.options,
+    required this.allowCustom,
+    this.askCallId,
+  });
+
+  /// 提问槽位标识（内核 `AskQuestion.slot` 同源）。
+  final String slot;
+
+  /// 题身份（内核 `ask_user` 工具调用 id）；旧内核可能缺省。
+  final String? askCallId;
+
+  /// 提问原文。
+  final String question;
+
+  /// 候选选项（LLM 提供时；空表 = 只能自由输入）。
+  final List<String> options;
+
+  /// 是否允许自定义输入（非选项作答）。
+  final bool allowCustom;
+}
+
+/// 解析 `state.questions`。
+///
+/// 缺失 / 非数组 / 单条坏数据一律跳过而不是抛错：提问是**可选**字段，
+/// 且一条坏数据不该让整帧快照作废（否则用户既看不到会话内容、也答不了题）。
+List<PendingQuestion> parseQuestions(Map<String, Object?> state) {
+  final Object? raw = state['questions'];
+  if (raw is! List<Object?>) return const <PendingQuestion>[];
+  final List<PendingQuestion> result = <PendingQuestion>[];
+  for (final Object? item in raw) {
+    if (item is! Map<String, Object?>) continue;
+    final Object? slot = item['slot'];
+    final Object? question = item['question'];
+    if (slot is! String || question is! String) continue;
+    final Object? options = item['options'];
+    final Object? askCallId = item['askCallId'];
+    result.add(
+      PendingQuestion(
+        slot: slot,
+        askCallId: askCallId is String ? askCallId : null,
+        question: question,
+        options: options is List<Object?>
+            ? options.whereType<String>().toList(growable: false)
+            : const <String>[],
+        allowCustom: item['allowCustom'] == true,
+      ),
+    );
+  }
+  return result;
 }
 
 /// 必填对象字段；缺失即违规。

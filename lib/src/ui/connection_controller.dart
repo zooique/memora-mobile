@@ -47,7 +47,9 @@ final class SessionView {
     required this.phase,
     required this.rounds,
     List<ConfirmAttentionFrame>? attention,
-  }) : attention = attention ?? <ConfirmAttentionFrame>[];
+    List<PendingQuestion>? questions,
+  })  : attention = attention ?? <ConfirmAttentionFrame>[],
+        questions = questions ?? <PendingQuestion>[];
 
   /// 会话定址。
   final String sid;
@@ -61,11 +63,20 @@ final class SessionView {
   /// 待裁决审批（来自 `attention` 帧；应答后从列表移除）。
   final List<ConfirmAttentionFrame> attention;
 
+  /// 待回答提问（快照 / 状态增量的 `state.questions`）。
+  ///
+  /// 与审批不同，提问**没有独立的下行帧**：它随 `TurnState.waiting` 一起到达，
+  /// 作答后由宿主的下一帧（相位离开 waiting）清空——本端不做「点完即清」。
+  List<PendingQuestion> questions;
+
   /// 最近一次该会话的错误提示（可上屏；成功发送后清空）。
   String? error;
 
   /// 是否正在生成（决定输入框可用性与「生成中」占位）。
   bool get isRunning => phase == 'running';
+
+  /// 是否有待回答提问（此时宿主等待作答，输入框应禁用）。
+  bool get hasQuestions => questions.isNotEmpty;
 
   /// 是否有待裁决审批（此时宿主拒绝 send，输入框也应禁用）。
   bool get isConfirmPending => phase == 'confirm-pending' || attention.isNotEmpty;
@@ -311,6 +322,42 @@ final class BridgeConnectionController extends ChangeNotifier {
     _notify();
   }
 
+  /// 回答当前会话的提问（`ask_user`）。
+  ///
+  /// `answers` 必须与 [SessionView.questions] 顺序一一对应：宿主 `readAnswers` 只校验
+  /// 「字符串数组」，`toInputMessage` 按位次透传、不 trim / 不过滤 / 不重排。
+  /// 数量不一致时宁可拒绝，也不把错位答案送进内核（错位 = 答非所问，且不会报错）。
+  ///
+  /// @param answers 按提问顺序的作答（未作答项填空串）
+  /// @returns 是否已交给宿主
+  Future<bool> answerQuestion(List<String> answers) async {
+    final SessionView? view = activeView;
+    final BridgeClient? client = _client;
+    if (view == null || client == null) return false;
+    if (view.questions.isEmpty) return false;
+    // 位次契约闸：数量必须与待答提问一致（缺项用空串占位，不得少传）
+    if (answers.length != view.questions.length) {
+      view.error = '作答数量与提问数不一致，已拒绝发送';
+      _notify();
+      return false;
+    }
+    try {
+      final AnswerCommandFrame frame = buildAnswerCommandFrame(
+        rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+        sid: view.sid,
+        answers: answers,
+      );
+      view.error = null;
+      client.sendRaw(frame.toWireJson());
+      // 不乐观清空 questions：等宿主下一帧（相位离开 waiting）确认，避免「已答」假象
+      return true;
+    } on Object catch (answerError) {
+      view.error = _describeError(answerError);
+      _notify();
+      return false;
+    }
+  }
+
   /// 在当前会话发一条提示词。
   ///
   /// @param text 用户输入（去首尾空白后为空 = 不发）
@@ -486,6 +533,8 @@ final class BridgeConnectionController extends ChangeNotifier {
         _applySnapshot(snapshot);
       case StatusDeltaFrame status when status.sid == view.sid:
         view.phase = status.phase;
+        // 相位离开 waiting(ask) 时宿主下发空 questions ⇒ 提问卡随帧消失
+        view.questions = List<PendingQuestion>.of(status.questions);
         if (status.phase != 'confirm-pending') view.attention.clear();
       case AppendTextDeltaFrame append when append.sid == view.sid:
         _appendText(view, append.roundId, append.text);
@@ -512,6 +561,8 @@ final class BridgeConnectionController extends ChangeNotifier {
     if (view == null || view.sid != snapshot.sid) return;
     view.rounds = List<Map<String, Object?>>.of(snapshot.rounds);
     view.phase = snapshot.phase;
+    // 提问随快照整体替换（快照是唯一可靠真相；不做增量合并，避免残留已答题目）
+    view.questions = List<PendingQuestion>.of(snapshot.questions);
     // 快照是当前真相：相位不在待审批，就说明旧审批卡已失效
     if (snapshot.phase != 'confirm-pending') view.attention.clear();
     view.error = null;
