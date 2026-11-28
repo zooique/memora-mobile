@@ -77,10 +77,10 @@ void main() {
     });
   });
 
-  test('无持久化目录时如实返回 null（不落临时目录）', () {
+  test('无持久化目录时如实返回 null（不落临时目录）', () async {
     // 测试环境是 Windows 开发宿主：APPDATA 存在 ⇒ 能解析出目录；
     // 这里断言的是「返回 null 或一个绝对路径」，绝不返回相对路径 / 空路径。
-    final Directory? resolved = resolveDefaultProfileDirectory();
+    final Directory? resolved = await resolveDefaultProfileDirectory();
     if (resolved != null) {
       expect(resolved.path, isNotEmpty);
       expect(resolved.isAbsolute, isTrue);

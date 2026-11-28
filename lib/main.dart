@@ -15,10 +15,12 @@ import 'src/ui/app.dart';
 import 'src/ui/connection_controller.dart';
 
 /// App 启动入口。
-void main() {
+Future<void> main() async {
   // 档案目录要走平台环境变量，先确保绑定初始化（后续若接平台通道也依赖它）。
   WidgetsFlutterBinding.ensureInitialized();
-  final Directory? directory = resolveDefaultProfileDirectory();
+  // Android / iOS 的私有目录要经平台通道（path_provider），必须 await；
+  // 桌面走环境变量，await 只多一次微任务。
+  final Directory? directory = await resolveDefaultProfileDirectory();
   final PairingProfileStore? store = directory == null
       ? null
       : FilePairingProfileStore(directory);

@@ -171,9 +171,20 @@ class _PhaseBar extends StatelessWidget {
     };
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      color: color.withValues(alpha: 0.12),
-      child: Text(label, style: TextStyle(color: color, fontWeight: FontWeight.w600)),
+      // 状态条只做「一条细提示」，不抢正文注意力：低高度 + 小圆点 + 小字号
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      color: color.withValues(alpha: 0.10),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+        ],
+      ),
     );
   }
 }
@@ -251,7 +262,8 @@ class _RoundCard extends StatelessWidget {
     final bool truncated = round['truncated'] == true;
     final bool running = round['status'] == 'running';
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      // 轮与轮的间距放大：长对话里靠留白分轮，不靠分隔线（分隔线会碎片化长文）
+      padding: const EdgeInsets.symmetric(vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -263,12 +275,33 @@ class _RoundCard extends StatelessWidget {
                 color: colors.primaryContainer.withValues(alpha: 0.45),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Text(userText),
+              child: Text(userText, style: const TextStyle(height: 1.45)),
             ),
           const SizedBox(height: 6),
-          if (assistantText.isNotEmpty)
-            SelectableText(assistantText)
-          else if (running)
+          if (assistantText.isNotEmpty) ...<Widget>[
+            // 助手正文加身份标识：长对话里「谁在说」不能只靠上下文推
+            Row(
+              children: <Widget>[
+                CircleAvatar(
+                  radius: 9,
+                  backgroundColor: colors.secondaryContainer,
+                  child: Icon(
+                    Icons.smart_toy_outlined,
+                    size: 11,
+                    color: colors.onSecondaryContainer,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  'Memora',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(color: colors.outline),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            // 行高 1.55：正文是要读的，默认行距在手机上偏挤
+            SelectableText(assistantText, style: const TextStyle(height: 1.55)),
+          ] else if (running)
             Text('生成中…', style: TextStyle(color: colors.outline)),
           if (truncated) ...<Widget>[
             const SizedBox(height: 4),

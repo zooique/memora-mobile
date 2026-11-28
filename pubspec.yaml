@@ -20,6 +20,11 @@ dependencies:
   # 官方把 Material 组件拆成独立包 `material_ui`（publisher = flutter.dev，非第三方）。
   # 跟随官方迁移方向，不再 import 已废弃的 flutter/material.dart。
   material_ui: ^1.1.0
+  # 2026-11-28 口径显式放宽（仅此一项）：Android / iOS 没有可用的环境变量来定位
+  # 应用私有目录，必须走平台通道。选官方插件而非手写 MethodChannel——
+  # publisher = flutter.dev，与 material_ui 同源；手写通道要自维护 Kotlin / Swift
+  # 两侧与错误处理，维护面更大。真机实证：不接它则每次重开 App 都要重粘连接串。
+  path_provider: ^2.1.5
 
 dev_dependencies:
   # 单元/组件测试用；同样是 SDK 内置，不额外拉第三方。

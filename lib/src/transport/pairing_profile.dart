@@ -19,6 +19,9 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+// 仅 Android / iOS 分支使用（桌面走环境变量，不触达平台通道）
+import 'package:path_provider/path_provider.dart';
+
 import '../contract/pairing_link.dart';
 
 /// 已导入的配对档案（可持久化形态）。
@@ -177,13 +180,17 @@ final class FilePairingProfileStore implements PairingProfileStore {
 
 /// 解析本平台的默认档案目录。
 ///
-/// 为什么不引 `path_provider`：本仓口径是「除 Flutter SDK 外零依赖」，且当前只落了
-/// Windows 开发宿主（`windows/`）；手机平台的私有目录 API 需随 Android 壳一起接入
-/// （MethodChannel 或届时再评估官方插件），此处在未接入前**如实返回 null**，
-/// 由 UI 告知「本次连接不会保存」，绝不悄悄写到临时目录（重启即丢，却看起来像已保存）。
+/// 桌面三平台直接读环境变量（零依赖）；Android / iOS 没有等价环境变量，
+/// 必须经平台通道拿应用私有目录 ⇒ 走 `path_provider` 的
+/// `getApplicationSupportDirectory()`（卸载即清、其他 App 不可读）。
 ///
-/// @returns 可用目录；当前平台尚无可靠私有目录时返回 null
-Directory? resolveDefaultProfileDirectory() {
+/// **2026-11-28 口径变更**：此前为守「除 Flutter SDK 外零依赖」在这里对手机平台
+/// 返回 null，后果经真机实证是「每次重开 App 都要重粘连接串」。现只放宽这一项：
+/// `path_provider` 由 flutter.dev 官方维护，与 `material_ui` 同源。
+///
+/// @returns 可用目录；平台无可靠私有目录时返回 null（上层如实告知「本次不保存」，
+///          绝不悄悄落到临时目录——那会「看起来已保存」而重启即丢）
+Future<Directory?> resolveDefaultProfileDirectory() async {
   final String separator = Platform.pathSeparator;
   if (Platform.isWindows) {
     final String? appData = Platform.environment['APPDATA'];
@@ -203,6 +210,10 @@ Directory? resolveDefaultProfileDirectory() {
     if (config != null && config.isNotEmpty) return Directory('$config${separator}memora-mobile');
     if (home == null || home.isEmpty) return null;
     return Directory('$home${separator}.config${separator}memora-mobile');
+  }
+  if (Platform.isAndroid || Platform.isIOS) {
+    final Directory base = await getApplicationSupportDirectory();
+    return Directory('${base.path}${separator}memora-mobile');
   }
   return null;
 }
