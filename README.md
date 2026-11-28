@@ -1,6 +1,6 @@
 # memora-mobile
 
-memora 手机端的**独立仓**（客户端，不是宿主）。当前有两块可验证地基（帧解析 + mTLS 客户端）与一个 Flutter 壳骨架（双 tab + 契约自检，windows 桌面目标可跑）。
+memora 手机端的**独立仓**（客户端，不是宿主）。当前有两块可验证地基（帧解析 + mTLS 客户端）与一个单主页壳（会话列表 + 对话详情 + 审批 + 新建，Windows 桌面与 Android 真机均可跑）。
 
 ## 这个仓是什么 / 不是什么
 
@@ -22,15 +22,17 @@ memora 手机端的**独立仓**（客户端，不是宿主）。当前有两块
 | 帧封套解析（`evt` snapshot / `err` / 水位帧，其余透传） | `lib/src/contract/` | `tool/contract_smoke.dart`（内联 JSON）+ `tool/fixture_smoke.dart`（golden fixture） |
 | mTLS 客户端（客户端证书 + 服务端证书 DER 等值固定，fail-closed） | `lib/src/transport/pinned_tls_client.dart` | `tool/mtls_smoke.dart` 三用例 |
 | 桥客户端（`wss` + hello / session_list / sub / snapshot；另有开发用 `loopback` 明文档） | `lib/src/transport/bridge_client.dart` / `lib/src/contract/handshake.dart` | `tool/check_bridge.dart`（lan + loopback 两档，真桥 + 假宿主数据） |
-| Flutter 壳（双 tab：会话 / 设置；设置页含契约自检） | `lib/main.dart` / `lib/src/ui/` | `flutter test`（组件测试）+ `flutter build windows` |
+| Flutter 壳（单主页：会话列表 + 对话详情 + 审批卡 + 新建；设置页含契约自检） | `lib/main.dart` / `lib/src/ui/` | `flutter test` + `flutter build windows` / `flutter build apk --debug` |
 
-壳**当前只挂 windows 桌面目标**——本机无 Android SDK / 模拟器。桌面是开发期宿主，
-用来尽早排掉平台无关的坑；它**不构成手机端验收**（真机项见下方「未验」）。
+壳挂在 Windows 桌面与 Android 两个目标上。桌面是开发期宿主（改 UI 反馈快）；
+Android 已在真机（小米 13 / Android 16）验证过装包与配对，构建环境见
+[docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
 
 ## 验证（本机命令）
 
-前置：Flutter 3.50.1（装在 `D:\Runtimes\flutter`，**不在 PATH**；下文按需用全路径，或自行加入 PATH）。
-国内网络先设镜像（实测可用，见文末「依赖下载镜像」）：
+前置：Flutter 3.50.1（装在 `D:\Runtimes\flutter`，已在 PATH）。新机从零装环境见
+[docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
+国内网络先设镜像（下面命令是当前终端临时生效；永久生效见该文 §3）：
 
 ```powershell
 $env:PUB_HOSTED_URL='https://pub.flutter-io.cn'
@@ -87,7 +89,7 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
 先随便填 `<sid>`：失败输出里的 `RESULT session_list_ok ids=...` 会列出真实会话 id，再填真实的跑一次。
 
 回环档**只绑 `127.0.0.1`、只放行 `answer`**，是方案里的开发验证档（profile 2），不可用于真机。
-真机走 LAN 档，而「首次配对如何把 PC 证书交给手机」的引导尚未实现——这是真机联调的前置缺口。
+真机走 LAN 档：宿主生成一次性连接串（含口令与客户端身份），手机粘贴即完成配对；2026-11-28 已在真机走通。
 
 ## 与主仓的协作方式（本仓单独打开即可）
 
@@ -114,6 +116,9 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
   （产物 `memora_mobile.exe`，窗口标题 `memora`），启动后存活不闪退；`flutter test` 2 个组件测试全过
   （双 tab 切换 + 设置页自检返回「契约层 OK」）。
   **仍属 Dart VM / 桌面级**——不覆盖手机端沙箱、证书打包路径、后台连接存活。
+- **Android 真机（2026-11-28）**：`flutter build apk --debug` 出包并装进小米 13（Android 16）；
+  宿主生成一次性连接串 → 手机粘贴 → 双向证书配对成功；会话列表、进入会话发提示词、
+  右下「＋」新建会话均在真机走通。构建环境见 [docs/android-build-env-setup.md](docs/android-build-env-setup.md)。
 - **桥联调（2026-11-27 晚 · 真桥实现 + 假宿主数据）**：主仓开发夹具起真 `RemoteBridge`，
   `lan`（wss + 双向证书 + DER 固定）与 `loopback`（明文 ws，仅本机）两档各跑一遍，
   均跑通 `hello`（LAN 档 `phoneFp` 与 TLS 指纹逐字比对）→ `hello_ok` →
@@ -131,10 +136,10 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
 
 **未验（不得据本仓现状宣称）**：
 
-- 真机 / 模拟器：证书文件打包与读取路径、App 沙箱权限、TLS 库版本、后台连接存活；
-- 手机端壳（`android/` `ios/` 平台目录尚未加入）：桌面目标验证的是同一份 `lib/`，不等于手机可跑；
-- 会话列表真实数据 / 聊天屏 / 审批卡 / 双 tab 壳之外的全部页面；
-- 与真实 VS Code 宿主的联调（`remoteBridgeHost` 路径 + `delta` / `resume`）；
+- 后台连接存活：App 切后台 / 被系统杀掉后能否自动恢复连接；
+- 审批卡在真机上的点按闭环（宿主侧已实现，真机未点过）；
+- iOS：平台目录未加入，全部未验；
+- 与真实 VS Code 宿主的 `delta` / `resume` 增量与断线水位恢复；
   已验的是「真桥实现 + 假宿主数据」的 `hello` / `sub` / `snapshot`；
 - 字段级契约：`snapshot` 已由 golden fixture 锁住；`RoundView` 字段级 DTO 模型与 `err` / `delta` / `session_list_ok` 样本仍未做。
 
@@ -143,24 +148,16 @@ dart run tool/bridge_smoke.dart loopback 127.0.0.1 <port> <sid>
 - Dart 文件 `snake_case`；类 `UpperCamelCase`；变量 / 方法 `lowerCamelCase`；常量 `CONSTANT_CASE`（因此不启用 `constant_identifier_names`）。
 - 文件级 / 类级 / 函数级均写注释；注释只解释「为什么」和边界，不复述代码。
 
-## 依赖下载镜像（国内网络）
+## 构建环境与依赖镜像（国内网络）
 
-本机实测（2026-11-27）：`pub.flutter-io.cn`、`storage.flutter-io.cn`、`dl.google.com` 均直连可用；
-**`maven.google.com` 超时**（Gradle 依赖会卡在这里，见下）。
+新机从零搭编译环境（JDK / Android SDK / 四个下载源 / 踩坑表 / 磁盘预算），见
+[docs/android-build-env-setup.md](docs/android-build-env-setup.md)——那是这部分内容的
+**唯一真源**，本文不再重复。
 
-| 用途 | 地址 | 用法 |
-|---|---|---|
-| Dart 包 | `https://pub.flutter-io.cn` | 环境变量 `PUB_HOSTED_URL` |
-| Flutter 引擎/产物 | `https://storage.flutter-io.cn` | 环境变量 `FLUTTER_STORAGE_BASE_URL` |
-| Android SDK / 命令行工具 | `https://dl.google.com/android/repository/` | 直连可用；兜底 `https://mirrors.cloud.tencent.com/AndroidSDK/` |
-| Gradle 的 `google()` 仓库 | `https://maven.aliyun.com/repository/google` | Android 平台加入后，在 `android/build.gradle` 与 `android/settings.gradle` 前置该仓库 |
-
-永久生效（用户级环境变量，非必需）：
+日常只需当前终端临时设两个 Dart 包镜像（永久生效见该文 §3）：
 
 ```powershell
-[Environment]::SetEnvironmentVariable('PUB_HOSTED_URL','https://pub.flutter-io.cn','User')
-[Environment]::SetEnvironmentVariable('FLUTTER_STORAGE_BASE_URL','https://storage.flutter-io.cn','User')
+$env:PUB_HOSTED_URL='https://pub.flutter-io.cn'
+$env:FLUTTER_STORAGE_BASE_URL='https://storage.flutter-io.cn'
 ```
-
-> 已下线：清华 `mirrors.tuna.tsinghua.edu.cn/flutter/` 实测 404，勿再引用。
 

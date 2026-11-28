@@ -57,8 +57,8 @@ dart run tool/check_bridge.dart
 flutter test
 ```
 
-`check_all` 是纯 Dart 校验，不覆盖组件树——壳的双 tab 结构与设置页自检链路由
-`test/ui_shell_test.dart` 固定，漏跑等于新增的 UI 面未验。
+`check_all` 是纯 Dart 校验，不覆盖组件树——壳的单主页结构（宝入口 / 来源分组 / 待审批角标）
+与设置页自检链路由 `test/ui_shell_test.dart` 固定，漏跑等于新增的 UI 面未验。
 
 **涉及帧形状的改动**：先在主仓宿主改 + `npm run fixtures:gen` + `npm run fixtures:check`，
 再回本仓跑 `check_all`。顺序反了会出现「本仓绿、契约已过期」。
