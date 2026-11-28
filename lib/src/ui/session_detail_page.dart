@@ -4,7 +4,7 @@
 /// 本页不解析帧、不维护连接，只做两件事：渲染 [SessionView]、把用户动作交回控制器。
 ///
 /// 边界（如实写清，避免被读成「手机端已完全对齐 PC」）：
-///   - 过程事件（工具调用细节）当前只保留在数据里，不逐条渲染；正文与相位已可见；
+///   - 过程事件以 `ProcessTimeline` 呈现（一行摘要 + 点开看明细）；
 ///   - 审批卡只在 `attention` 提醒到达时出现——若打开会话前 PC 已弹卡，本端可能收不到
 ///     requestId，此时按相位只显示「等待审批」，需等下一张卡或到 PC 处理。
 library;
@@ -112,18 +112,6 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 onReject: () => widget.controller.answerConfirm(item.requestId, false),
               ),
             ),
-          if (view?.questions.isNotEmpty ?? false)
-            _QuestionCard(
-              // 题目集合变化即重建：旧作答不应带进新问题（slot 是稳定身份）
-              key: ValueKey<String>(
-                view!.questions.map((PendingQuestion item) => item.slot).join('|'),
-              ),
-              questions: view.questions,
-              onSubmit: (List<String> answers) {
-                // 失败原因由控制器写入 view.error（页面已有红条），此处不重复提示
-                unawaited(widget.controller.answerQuestion(answers));
-              },
-            ),
           Expanded(
             child: view == null
                 ? const Center(child: CircularProgressIndicator())
@@ -135,6 +123,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                         _RoundCard(round: view.rounds[index]),
                   ),
           ),
+          // 提问卡贴着输入区：顶部固定会挤压正文阅读区，且离「动手的地方」更远
+          if (view?.questions.isNotEmpty ?? false)
+            QuestionCard(
+              // 刻意不给 key：题目集合变化由组件自己的 didUpdateWidget 判定。
+              // 这里再挂一个按 slot 序列的 key，同一判据就有两处 —— 且 key 一变元素即换，
+              // 组件内那条判据在生产路径上永远走不到（只有测试能走到 = 假绿）
+              questions: view!.questions,
+              onSubmit: (List<String> answers) {
+                // 失败原因由控制器写入 view.error（页面已有红条），此处不重复提示
+                unawaited(widget.controller.answerQuestion(answers));
+              },
+            ),
           if (view?.error != null)
             Container(
               width: double.infinity,
@@ -267,14 +267,13 @@ class _AttentionCard extends StatelessWidget {
   }
 }
 
-/// 一轮对话卡片（用户消息 + 助手正文；裁剪时如实标注）。
 /// 提问卡（`ask_user`）：逐题给选项 / 自由输入，统一提交。
 ///
 /// 为什么统一提交而不是逐题即时发送：宿主 `answer` 一次收**整组** `answers`
 /// （按位次对应提问顺序），逐题发会在第一题就把后几题答成空串。
-class _QuestionCard extends StatefulWidget {
+class QuestionCard extends StatefulWidget {
   /// 构造提问卡。
-  const _QuestionCard({
+  const QuestionCard({
     super.key,
     required this.questions,
     required this.onSubmit,
@@ -287,23 +286,44 @@ class _QuestionCard extends StatefulWidget {
   final ValueChanged<List<String>> onSubmit;
 
   @override
-  State<_QuestionCard> createState() => _QuestionCardState();
+  State<QuestionCard> createState() => _QuestionCardState();
 }
 
-class _QuestionCardState extends State<_QuestionCard> {
+class _QuestionCardState extends State<QuestionCard> {
   /// 每题的自由输入框（与 `questions` 同序）。
   late List<TextEditingController> _custom;
 
   /// 每题当前选中的选项（空串 = 未选）。
   late List<String> _selected;
 
+  /// 题目区滚动控制器：换一组提问时回到顶部。
+  ///
+  /// 没有它，元素会被复用、沿用上一次的滚动偏移——用户答完第一批、第二批题目到达时
+  /// 直接落在中间某题，看不到第一题（误以为题目没换）。
+  final ScrollController _scroll = ScrollController();
+
   @override
   void initState() {
     super.initState();
-    _reset();
+    // 首次构建必须直接建控制器：不能走 _reset（它先遍历 _custom 做 dispose，
+    // 而 late 字段此刻尚未初始化 ⇒ LateInitializationError，整棵子树构建失败）
+    _custom = widget.questions
+        .map((PendingQuestion _) => TextEditingController())
+        .toList(growable: false);
+    _selected = List<String>.filled(widget.questions.length, '');
   }
 
-  /// 按当前题目数量重建作答状态。
+  @override
+  void didUpdateWidget(covariant QuestionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 题目集合变化（slot 序列不同）才重建作答状态；序列相同保留用户已填内容
+    final String before =
+        oldWidget.questions.map((PendingQuestion item) => item.slot).join('|');
+    final String after = widget.questions.map((PendingQuestion item) => item.slot).join('|');
+    if (before != after) _reset();
+  }
+
+  /// 按当前题目数量重建作答状态（只允许在 `_custom` 已初始化后调用）。
   void _reset() {
     for (final TextEditingController controller in _custom) {
       controller.dispose();
@@ -312,6 +332,8 @@ class _QuestionCardState extends State<_QuestionCard> {
         .map((PendingQuestion _) => TextEditingController())
         .toList(growable: false);
     _selected = List<String>.filled(widget.questions.length, '');
+    // 新一组提问从第一题看起（元素复用会带着上一次的滚动偏移）
+    if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
   @override
@@ -319,6 +341,7 @@ class _QuestionCardState extends State<_QuestionCard> {
     for (final TextEditingController controller in _custom) {
       controller.dispose();
     }
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -336,57 +359,82 @@ class _QuestionCardState extends State<_QuestionCard> {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      color: colors.tertiaryContainer,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('PC 端在等你回答', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            for (int index = 0; index < widget.questions.length; index++) ...<Widget>[
-              Text(widget.questions[index].question),
-              if (widget.questions[index].options.isNotEmpty)
-                Wrap(
-                  spacing: 8,
-                  children: <Widget>[
-                    for (final String option in widget.questions[index].options)
-                      ChoiceChip(
-                        label: Text(option),
-                        selected: _selected[index] == option,
-                        onSelected: (bool picked) => setState(() {
-                          _selected[index] = picked ? option : '';
-                          if (picked) _custom[index].clear();
-                        }),
-                      ),
-                  ],
+    // 多题时卡片会超过半个屏幕：限制最大高度并让题目区内部滚动，
+    // 「提交回答」固定在卡片底部——否则按钮被挤出屏幕，用户根本无法提交
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
+      child: Card(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        color: colors.tertiaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('PC 端在等你回答', style: Theme.of(context).textTheme.titleSmall),
+              const SizedBox(height: 8),
+              // 题目区限高（约屏幕 1/3）+ 内部滚动：多题时不会把卡片撑爆，
+              // 也不会把「提交回答」挤出屏幕（外层卡片另有 50% 上限兜底）
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(context).height * 0.26,
                 ),
-              if (widget.questions[index].allowCustom ||
-                  widget.questions[index].options.isEmpty)
-                TextField(
-                  controller: _custom[index],
-                  decoration: const InputDecoration(hintText: '输入回答'),
-                  onChanged: (String _) => setState(() {}),
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  // 稳定定位 key：题目区子树里还有 8 个 TextField 各自的 Scrollable，
+                  // 测试若按类型全局找会命中多个（Bad state: Too many elements）
+                  key: const ValueKey<String>('question-scroll'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      for (int index = 0; index < widget.questions.length; index++) ...<Widget>[
+                        Text(widget.questions[index].question),
+                        if (widget.questions[index].options.isNotEmpty)
+                          Wrap(
+                            spacing: 8,
+                            children: <Widget>[
+                              for (final String option in widget.questions[index].options)
+                                ChoiceChip(
+                                  label: Text(option),
+                                  selected: _selected[index] == option,
+                                  onSelected: (bool picked) => setState(() {
+                                    _selected[index] = picked ? option : '';
+                                    if (picked) _custom[index].clear();
+                                  }),
+                                ),
+                            ],
+                          ),
+                        // 始终提供自由输入：与 PC 端同口径（选项之外总能直接作答；
+                        // 按 allowCustom 隐藏会让「只能选 A/B」变成假限制）
+                        TextField(
+                          controller: _custom[index],
+                          decoration: const InputDecoration(hintText: '输入回答'),
+                          onChanged: (String _) => setState(() {}),
+                        ),
+                        if (index != widget.questions.length - 1) const Divider(),
+                      ],
+                    ],
+                  ),
                 ),
-              if (index != widget.questions.length - 1) const Divider(),
-            ],
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: FilledButton(
-                onPressed: _complete ? () => widget.onSubmit(_collect()) : null,
-                child: const Text('提交回答'),
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: _complete ? () => widget.onSubmit(_collect()) : null,
+                  child: const Text('提交回答'),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
+/// 一轮对话卡片（用户消息 + 助手正文；裁剪时如实标注）。
 class _RoundCard extends StatelessWidget {
   /// 构造轮卡片。
   const _RoundCard({required this.round});
