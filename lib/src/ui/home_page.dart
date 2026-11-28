@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
+import 'files_page.dart';
 import 'session_detail_page.dart';
 import 'session_groups.dart';
 
@@ -148,6 +149,17 @@ class _HomeViewState extends State<HomeView> {
       appBar: AppBar(
         title: const Text('Memora'),
         actions: <Widget>[
+          // 工作区文件入口：只在 PC 声明了 `fs` 能力时出现（旧宿主收到未知帧会断连）
+          if (controller.canBrowseFiles)
+            IconButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (BuildContext context) => FilesPage(api: controller),
+                ),
+              ),
+              icon: const Icon(Icons.folder_outlined),
+              tooltip: '工作区文件',
+            ),
           _ConnectionChip(status: controller.status, onTap: widget.onOpenSettings),
           IconButton(
             onPressed: widget.onOpenSettings,

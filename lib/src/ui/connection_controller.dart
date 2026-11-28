@@ -112,8 +112,30 @@ final class SessionView {
       phase == 'confirm-pending' || attention.isNotEmpty;
 }
 
+/// 文件页依赖的最小能力面（控制器实现；widget 测试注入假实现）
+///
+/// 为什么不直接把 `BridgeClient` 交给页面：文件页只需要「根 / 目录 / 文本」三件事，
+/// 且错误翻译必须与其它页面同一口径（`describeError`）。接口在这里收窄，
+/// 页面就无法顺手发别的帧（协议封闭集合不被第二处绕过）。
+abstract interface class FilesApi {
+  /// 当前连接是否声明了文件能力（决定主页是否显示「工作区文件」入口）。
+  bool get canBrowseFiles;
+
+  /// 工作区根名称列表（顺序即定址序号）。
+  Future<List<String>> loadFsRoots();
+
+  /// 列某根下某相对路径（`path` 空串 = 根目录）。
+  Future<FsDirFrame> loadFsDir({required int root, required String path});
+
+  /// 读某根下某相对路径的文本。
+  Future<FsFileFrame> loadFsFile({required int root, required String path});
+
+  /// 异常 → 用户可读的一句话（与所有页面同一翻译口）。
+  String describeError(Object error);
+}
+
 /// 连接控制器（一个 App 实例一份）。
-final class BridgeConnectionController extends ChangeNotifier {
+final class BridgeConnectionController extends ChangeNotifier implements FilesApi {
   /// 构造。
   ///
   /// @param store 档案存储；null = 本平台没有可靠私有目录（本次连接不会保存）
@@ -187,6 +209,36 @@ final class BridgeConnectionController extends ChangeNotifier {
       if (item.sessionId == sid) return item.title;
     }
     return null;
+  }
+
+  /// 文件能力是否由 PC 声明（`hello_ok.caps` 含 `fs`）。
+  ///
+  /// 旧宿主把未知 `t` 当畸形帧直接断连，所以入口显隐必须以此为准，不能「先试着发」。
+  @override
+  bool get canBrowseFiles => _caps.contains('fs');
+
+  @override
+  Future<List<String>> loadFsRoots() async {
+    final FsRootsFrame frame = await _requireClient().requestFsRoots();
+    return frame.roots;
+  }
+
+  @override
+  Future<FsDirFrame> loadFsDir({required int root, required String path}) {
+    return _requireClient().requestFsList(root: root, path: path);
+  }
+
+  @override
+  Future<FsFileFrame> loadFsFile({required int root, required String path}) {
+    return _requireClient().requestFsRead(root: root, path: path);
+  }
+
+  /// 取一个**可发文件请求**的客户端（未连接 / 未声明能力即抛，由页面就地显示原因）。
+  BridgeClient _requireClient() {
+    final BridgeClient? client = _client;
+    if (client == null) throw StateError('还没有连上 PC。');
+    if (!canBrowseFiles) throw StateError('当前连接的 PC 版本不支持浏览文件。');
+    return client;
   }
 
   /// App 启动时恢复档案。
@@ -308,7 +360,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       sessions = const <SessionSummary>[];
       archivedIds = const <String>{};
       status = BridgeConnectionStatus.failed;
-      error = _describeError(refreshError);
+      error = describeError(refreshError);
     }
     _notify();
   }
@@ -358,7 +410,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       _notify();
       return created;
     } on Object catch (createError) {
-      error = _describeError(createError);
+      error = describeError(createError);
       _notify();
       return null;
     }
@@ -381,7 +433,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       _notify();
       return list;
     } on Object catch (listError) {
-      error = _describeError(listError);
+      error = describeError(listError);
       _notify();
       return null;
     }
@@ -420,7 +472,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       _applySnapshot(snapshot);
     } on Object catch (openError) {
       if (activeView?.sid != sid) return;
-      activeView?.error = _describeError(openError);
+      activeView?.error = describeError(openError);
     }
     _notify();
   }
@@ -461,7 +513,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       // 不乐观清空 questions：等宿主下一帧（相位离开 waiting）确认，避免「已答」假象
       return true;
     } on Object catch (answerError) {
-      view.error = _describeError(answerError);
+      view.error = describeError(answerError);
       _notify();
       return false;
     }
@@ -492,7 +544,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       _notify();
       return true;
     } on Object catch (sendError) {
-      view.error = _describeError(sendError);
+      view.error = describeError(sendError);
       _notify();
       return false;
     }
@@ -516,7 +568,7 @@ final class BridgeConnectionController extends ChangeNotifier {
       view.error = null;
       if (view.attention.isEmpty) _setPendingCount(view.sid, 0);
     } on Object catch (answerError) {
-      view.error = _describeError(answerError);
+      view.error = describeError(answerError);
     }
     _notify();
   }
@@ -575,7 +627,7 @@ final class BridgeConnectionController extends ChangeNotifier {
     } on Object catch (connectError) {
       await client.close();
       status = BridgeConnectionStatus.failed;
-      error = _describeError(connectError);
+      error = describeError(connectError);
     }
     _notify();
   }
@@ -739,8 +791,10 @@ final class BridgeConnectionController extends ChangeNotifier {
   }
 
   /// 把异常翻译成用户能懂的一句话（不暴露内部类型名）。
-  String _describeError(Object error) {
+  @override
+  String describeError(Object error) {
     if (error is FormatException) return error.message;
+    if (error is StateError) return error.message;
     if (error is BridgeErrorException)
       return _describeCode(error.code, error.message);
     if (error is TimeoutException) {

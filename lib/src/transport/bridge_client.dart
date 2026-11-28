@@ -240,6 +240,62 @@ final class BridgeClient {
     return result as RoleListOkFrame;
   }
 
+  /// 取工作区根名称列表（文件页第一层）。
+  ///
+  /// 只读跨会话请求：宿主只回**名称**（绝对路径留在 PC），手机用序号定址。
+  /// 调用方应先看 `hello_ok.caps` 是否含 `fs`——旧宿主把未知 `t` 当畸形帧直接断连。
+  /// @throws BridgeErrorException 宿主拒绝（设备档位不足 / 回环档）
+  Future<FsRootsFrame> requestFsRoots() async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is FsRootsFrame && frame.rid == rid) ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildFsListFrame(rid: rid).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as FsRootsFrame;
+  }
+
+  /// 列某根下某相对路径的目录项（`path` 空串 = 根目录）。
+  ///
+  /// @throws BridgeErrorException 宿主拒绝（路径非法 / 不存在 / 档位不足）
+  Future<FsDirFrame> requestFsList({required int root, required String path}) async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is FsDirFrame && frame.rid == rid) ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildFsListFrame(rid: rid, root: root, path: path).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as FsDirFrame;
+  }
+
+  /// 读文本文件内容。
+  ///
+  /// @throws BridgeErrorException 宿主拒绝（二进制 / 不存在 / 无权限 / 档位不足）
+  Future<FsFileFrame> requestFsRead({required int root, required String path}) async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is FsFileFrame && frame.rid == rid) ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildFsReadFrame(rid: rid, root: root, path: path).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as FsFileFrame;
+  }
+
   /// 订阅某会话并返回宿主立即推送的第一帧快照。
   ///
   /// 宿主 `handleSub` 命中会话即同步推一次快照（`seq` 恒 0），故这里等到的就是

@@ -3,13 +3,13 @@
 /// 契约真源（按优先级）：
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
-///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（21 条封套 / 错误码 / 层级约定）。
+///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（27 条封套 / 错误码 / 层级约定）。
 /// 本文件消费：`evt(kind=snapshot)`、`evt(kind=delta)` 三类
 /// （`status` / `append_text` / `process_event`）、`err`、`attention(kind=confirm)`
 /// （M3 审批提醒，取 `requestId` 供回执定址）、`resume_ok`（水位可补）、
 /// `reset_required`（水位不可补，须重拉快照）、`hello_ok`、`session_list_ok`
-/// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）与
-/// `role_list_ok`（新建前选角色包）。
+/// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）、
+/// `role_list_ok`（新建前选角色包）与 `fs_list_ok` / `fs_read_ok`（工作区文件，见 `fs.dart`）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
 /// 三类 `delta.p.kind` 的载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
 /// `process_event` 只校验 `ProcessEvent` 各变体共有的四字段，具体 `type` 载荷原样透传，
@@ -22,6 +22,7 @@ part 'snapshot.dart';
 part 'rich_delta.dart';
 part 'command.dart';
 part 'handshake.dart';
+part 'fs.dart';
 
 /// 所有已解析帧的共同基类。
 sealed class WireFrame {
@@ -93,6 +94,12 @@ WireFrame parseFrame(String rawJson) {
     case 'role_list_ok':
       // 角色包列表：缺 packs 即契约违规（宿主构造点恒带），单条坏数据由类内跳过
       return RoleListOkFrame.fromEnvelope(decoded);
+    case 'fs_list_ok':
+      // 文件列表：kind 判别根列表 / 目录（缺 kind 即违规，未知 kind 透传）
+      return _parseFsListOk(decoded);
+    case 'fs_read_ok':
+      // 文本内容：缺 text / size 即违规（宿主构造点恒带）
+      return FsFileFrame.fromEnvelope(decoded);
     case 'attention':
       // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
       final kind = decoded['kind'];
