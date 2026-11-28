@@ -206,19 +206,38 @@ final class BridgeClient {
   /// **不**在手机侧生成 id、也不从会话列表差分反推（身份归上游）。
   ///
   /// @throws BridgeErrorException 宿主拒绝（如设备档位只读 / 建会话失败，码 `forbidden`）
-  Future<SessionCreatedFrame> createSession({String? title}) async {
+  Future<SessionCreatedFrame> createSession({String? title, String? role}) async {
     final String rid = _nextRid();
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) =>
           (frame is SessionCreatedFrame && frame.rid == rid) ||
           (frame is ErrFrame && frame.rid == rid),
     );
-    _send(buildSessionCreateFrame(rid: rid, title: title).toWireJson());
+    _send(buildSessionCreateFrame(rid: rid, title: title, role: role).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
       throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
     }
     return result as SessionCreatedFrame;
+  }
+
+  /// 取可选角色包列表（手机「＋」建会话前用）。
+  ///
+  /// 只读：宿主按 PC 输入区下拉同一投影给出（工作包过滤 / 排序 / 默认名）。
+  /// @throws BridgeErrorException 宿主拒绝（当前无权限门，仅连接异常场景）
+  Future<RoleListOkFrame> requestRoleList() async {
+    final String rid = _nextRid();
+    final Future<WireFrame> reply = _awaitFrame(
+      (WireFrame frame) =>
+          (frame is RoleListOkFrame && frame.rid == rid) ||
+          (frame is ErrFrame && frame.rid == rid),
+    );
+    _send(buildRoleListFrame(rid: rid).toWireJson());
+    final WireFrame result = await reply;
+    if (result is ErrFrame) {
+      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+    }
+    return result as RoleListOkFrame;
   }
 
   /// 订阅某会话并返回宿主立即推送的第一帧快照。

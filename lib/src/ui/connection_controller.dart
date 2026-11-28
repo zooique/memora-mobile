@@ -112,6 +112,11 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 最近一次失败原因（可上屏；成功时清空）。
   String? error;
 
+  /// 连接期间 PC 单向声明的能力名集合（来自 `hello_ok.caps`；断开后清空）
+  ///
+  /// 唯一用途：**决定某个可选帧能不能发**（如旧宿主不认识 `role_list`，发了会被当畸形帧断连）。
+  Set<String> _caps = const <String>{};
+
   /// 一次性提示（如「本平台无法持久化，本次连接关闭后失效」）。
   String? notice;
 
@@ -252,8 +257,9 @@ final class BridgeConnectionController extends ChangeNotifier {
   /// 下一次刷新列表时由宿主的完整事实覆盖。失败不抛出：原因写进 [error] 并返回 null。
   ///
   /// @param title 可选标题（null = 让宿主用默认标题）
+  /// @param role 可选角色包名（null = 不指定，宿主走「用户默认 → 兜底包」链）
   /// @returns 宿主回执；失败 = null
-  Future<SessionCreatedFrame?> createSession({String? title}) async {
+  Future<SessionCreatedFrame?> createSession({String? title, String? role}) async {
     final BridgeClient? client = _client;
     if (client == null) {
       error = '还没有连上 PC。';
@@ -261,9 +267,10 @@ final class BridgeConnectionController extends ChangeNotifier {
       return null;
     }
     try {
-      final SessionCreatedFrame created = await client.createSession(title: title);
+      final SessionCreatedFrame created = await client.createSession(title: title, role: role);
       // 手机只能建「用户自助」会话：出生来源恒为 user（与宿主 createSession 缺省同口径），
       // 因此这里用 user 做分组是事实而非猜测；其余字段给最小的即时值，刷新时被覆盖。
+      // 角色名用回执里的**宿主实际落成值**，不用自己选的名字（可能被宿主回落成默认包）。
       sessions = <SessionSummary>[
         SessionSummary(
           sessionId: created.sid,
@@ -272,6 +279,7 @@ final class BridgeConnectionController extends ChangeNotifier {
           messageCount: 0,
           origin: 'user',
           lastOutcome: null,
+          activeRolePackName: created.role,
         ),
         ...sessions,
       ];
@@ -280,6 +288,29 @@ final class BridgeConnectionController extends ChangeNotifier {
       return created;
     } on Object catch (createError) {
       error = _describeError(createError);
+      _notify();
+      return null;
+    }
+  }
+
+  /// 取可选角色包列表（「＋」建会话前用）。
+  ///
+  /// 三条降级路径都不拦建会话：
+  /// - 未连接 → 返回 null（调用方直接建会话会再报「没连上」，这里不重复报错）；
+  /// - PC 未声明 `role_list` 能力（旧版本）→ 返回 null，跳过选择器（发出去会被旧宿主当畸形帧断连）；
+  /// - 请求失败 → 返回 null，原因写进 [error]。
+  /// @returns 列表应答；不可用时 null
+  Future<RoleListOkFrame?> loadRolePacks() async {
+    final BridgeClient? client = _client;
+    if (client == null) return null;
+    if (!_caps.contains('role_list')) return null;
+    try {
+      final RoleListOkFrame list = await client.requestRoleList();
+      error = null;
+      _notify();
+      return list;
+    } on Object catch (listError) {
+      error = _describeError(listError);
       _notify();
       return null;
     }
@@ -449,7 +480,9 @@ final class BridgeConnectionController extends ChangeNotifier {
       passcode: passcode,
     );
     try {
-      await client.open();
+      final HelloOkFrame hello = await client.open();
+      // 能力声明随连接生效：旧宿主没有 role_list 就不发（发出去是断线，不是降级）
+      _caps = hello.caps.toSet();
       final SessionListOkFrame list = await client.requestSessionList();
       _applySessionList(list);
       _client = client;
@@ -500,6 +533,8 @@ final class BridgeConnectionController extends ChangeNotifier {
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
     activeView = null;
+    // 能力声明属于这条连接：断开即失效（新连接由新的 hello_ok 重新声明）
+    _caps = const <String>{};
     final BridgeClient? client = _client;
     _client = null;
     if (client != null) {

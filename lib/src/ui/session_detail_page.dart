@@ -92,14 +92,54 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     });
   }
 
+  /// 会话级角色名：会话列表里记录的 `SessionMeta.activeRolePackName`（没有 = null）。
+  ///
+  /// 为什么不拿轮上的 meta 当会话角色：快照裁剪只留尾部 N 条，长轮重开时 meta 早已被裁掉。
+  String? _recordedRole() {
+    for (final SessionSummary item in widget.controller.sessions) {
+      if (item.sessionId == widget.sid) return item.activeRolePackName;
+    }
+    return null;
+  }
+
+  /// 最近一轮的身份角色（从后往前找第一个带 meta 的轮；都没有 = null）。
+  String? _latestRoundRole(SessionView view) {
+    for (final Map<String, Object?> round in view.rounds.reversed) {
+      final String? role = _roundIdentity(round).role;
+      if (role != null) return role;
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final SessionView? view = widget.controller.activeView;
     final bool connected = widget.controller.status == BridgeConnectionStatus.connected;
     final ColorScheme colors = Theme.of(context).colorScheme;
+    // 会话级角色：先看最近一轮的身份（PC 中途切换角色后最新），再看会话元数据记录。
+    // 两处都没有就不显示——不编一个 'AI' 占位冒充当前角色。
+    final String? recordedRole = _recordedRole();
+    final String? currentRole = (view == null ? null : _latestRoundRole(view)) ?? recordedRole;
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        // 有角色名时加高一行放副标题（两行标题在默认 56 高里会被裁）
+        toolbarHeight: currentRole == null ? null : 64,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+            if (currentRole != null)
+              Text(
+                currentRole,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(
+                  context,
+                ).textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+              ),
+          ],
+        ),
       ),
       body: Column(
         children: <Widget>[
@@ -119,8 +159,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                     controller: _scroll,
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     itemCount: view.rounds.length,
-                    itemBuilder: (BuildContext context, int index) =>
-                        _RoundCard(round: view.rounds[index]),
+                    itemBuilder: (BuildContext context, int index) => RoundCard(
+                      round: view.rounds[index],
+                      // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
+                      sessionRole: recordedRole,
+                    ),
                   ),
           ),
           // 提问卡贴着输入区：顶部固定会挤压正文阅读区，且离「动手的地方」更远
@@ -434,13 +477,42 @@ class _QuestionCardState extends State<QuestionCard> {
   }
 }
 
-/// 一轮对话卡片（用户消息 + 助手正文；裁剪时如实标注）。
-class _RoundCard extends StatelessWidget {
+/// 从一轮的 `processEvents` 读本轮身份（`meta` 首条）：角色 / 模型显示名。
+///
+/// 读不到就返回两个 null（不猜、不拿会话角色冒充本轮）——快照裁剪只留尾部 N 条，
+/// 长轮重开时 meta 已被裁掉，调用方用会话级角色兜底。
+({String? role, String? llm}) _roundIdentity(Object? round) {
+  const ({String? role, String? llm}) none = (role: null, llm: null);
+  if (round is! Map<String, Object?>) return none;
+  final Object? events = round['processEvents'];
+  if (events is! List<Object?>) return none;
+  for (final Object? event in events) {
+    if (event is! Map<String, Object?> || event['type'] != 'meta') continue;
+    final Object? payload = event['payload'];
+    if (payload is! Map<String, Object?>) return none;
+    final Object? role = payload['role'];
+    final Object? llm = payload['llm'];
+    return (
+      role: role is String && role.isNotEmpty ? role : null,
+      llm: llm is String && llm.isNotEmpty ? llm : null,
+    );
+  }
+  return none;
+}
+
+/// 一轮对话卡片（用户消息 + 身份行 + 过程时间线 + 助手正文；裁剪时如实标注）。
+///
+/// 为什么公开而不是私有：渲染顺序是本轮真机回归的焦点（「思考」曾跑到身份行上面），
+/// 需要组件级测试直接 lock 顺序，走整页 pump 会被 `initState` 的视图重置打断。
+class RoundCard extends StatelessWidget {
   /// 构造轮卡片。
-  const _RoundCard({required this.round});
+  const RoundCard({super.key, required this.round, required this.sessionRole});
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
   final Map<String, Object?> round;
+
+  /// 会话级角色名（本轮 meta 被裁剪掉时兜底；null = 不知道该说谁）。
+  final String? sessionRole;
 
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
@@ -461,6 +533,8 @@ class _RoundCard extends StatelessWidget {
     final List<Object?> processEvents = rawEvents is List<Object?>
         ? rawEvents
         : const <Object?>[];
+    final ({String? role, String? llm}) identity = _roundIdentity(round);
+    final String roleLabel = identity.role ?? sessionRole ?? 'Memora';
     return Padding(
       // 轮与轮的间距放大：长对话里靠留白分轮，不靠分隔线（分隔线会碎片化长文）
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -478,28 +552,48 @@ class _RoundCard extends StatelessWidget {
               child: Text(userText, style: const TextStyle(height: 1.45)),
             ),
           const SizedBox(height: 6),
-          // 过程时间线放在正文之前：生成中时正文还没到，过程是唯一「它在干活」的证据
-          if (processEvents.isNotEmpty) ProcessTimeline(events: processEvents),
-          if (assistantText.isNotEmpty) ...<Widget>[
-            // 助手正文加身份标识：长对话里「谁在说」不能只靠上下文推
-            Row(
-              children: <Widget>[
-                CircleAvatar(
-                  radius: 9,
-                  backgroundColor: colors.secondaryContainer,
-                  child: Icon(
-                    Icons.smart_toy_outlined,
-                    size: 11,
-                    color: colors.onSecondaryContainer,
+          // 身份行必须在过程时间线**之前**：先说「谁在干活」，再说「在干什么」。
+          // 生成中也要出现（否则整轮只有过程、没有主语），所以不挂在「有正文」分支里。
+          Row(
+            children: <Widget>[
+              CircleAvatar(
+                radius: 9,
+                backgroundColor: colors.secondaryContainer,
+                child: Icon(
+                  Icons.smart_toy_outlined,
+                  size: 11,
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  roleLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    color: colors.outline,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  'Memora',
-                  style: Theme.of(context).textTheme.labelSmall?.copyWith(color: colors.outline),
+              ),
+              if (identity.llm != null)
+                Flexible(
+                  child: Text(
+                    ' · ${identity.llm}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelSmall?.copyWith(color: colors.outline),
+                  ),
                 ),
-              ],
-            ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // 过程时间线在正文之前：生成中时正文还没到，过程是唯一「它在干活」的证据
+          if (processEvents.isNotEmpty) ProcessTimeline(events: processEvents),
+          if (assistantText.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
             // 行高 1.55：正文是要读的，默认行距在手机上偏挤
             SelectableText(assistantText, style: const TextStyle(height: 1.55)),

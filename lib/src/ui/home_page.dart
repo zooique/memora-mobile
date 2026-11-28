@@ -61,14 +61,64 @@ class _HomeViewState extends State<HomeView> {
     );
   }
 
-  /// 新建会话（宿主生成 sid）并直接进入它。
+  /// 新建会话：先选角色包，再建并进入。
   ///
-  /// 标题用宿主回执里的实际展示名（不是手机自己造一个「新会话」）；
-  /// 失败原因由控制器写进 [BridgeConnectionController.error]，主页错误条会显示。
+  /// 角色列表取不到（旧宿主没声明 `role_list` 能力 / 请求失败）就**跳过选择器**直接建，
+  /// 不拦住建会话——手机上「＋」的主承诺是「能开一个新会话」，不是「必须先选角色」。
   Future<void> _createSession(BridgeConnectionController controller) async {
-    final SessionCreatedFrame? created = await controller.createSession();
+    final RoleListOkFrame? roles = await controller.loadRolePacks();
+    if (!mounted) return;
+    String? role;
+    if (roles != null && roles.packs.isNotEmpty) {
+      final String? picked = await _pickRolePack(roles);
+      if (!mounted || picked == null) return; // null = 用户取消，不建
+      role = picked.isEmpty ? null : picked; // 空串 = 明确「不指定角色」
+    }
+    final SessionCreatedFrame? created = await controller.createSession(role: role);
     if (!mounted || created == null) return;
     _openSession(created.sid, created.title);
+  }
+
+  /// 角色选择单：返回所选角色包名（空串 = 不指定角色）；用户取消 = null。
+  ///
+  /// 列表与排序均为宿主投影（与 PC 输入区下拉同源），本页只负责「摆出来 + 交回选择」。
+  Future<String?> _pickRolePack(RoleListOkFrame roles) {
+    final String defaultName = roles.defaultName ?? '';
+    return showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) {
+        final TextTheme textTheme = Theme.of(sheetContext).textTheme;
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+                child: Text('选择角色包', style: textTheme.titleSmall),
+              ),
+              ListTile(
+                leading: const Icon(Icons.remove_circle_outline),
+                title: const Text('不指定'),
+                subtitle: Text(
+                  defaultName.isEmpty ? '由 PC 按默认包创建' : '由 PC 按默认包创建，当前默认：$defaultName',
+                ),
+                onTap: () => Navigator.of(sheetContext).pop(''),
+              ),
+              for (final RolePackMeta pack in roles.packs)
+                ListTile(
+                  leading: const Icon(Icons.badge_outlined),
+                  title: Text(pack.displayName),
+                  subtitle: pack.description.isEmpty ? null : Text(pack.description),
+                  // 「默认」标记只认宿主给的 defaultName：手机不猜哪个是默认
+                  trailing: pack.name == defaultName ? const Text('默认') : null,
+                  onTap: () => Navigator.of(sheetContext).pop(pack.name),
+                ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   @override

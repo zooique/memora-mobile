@@ -8,7 +8,8 @@
 /// （`status` / `append_text` / `process_event`）、`err`、`attention(kind=confirm)`
 /// （M3 审批提醒，取 `requestId` 供回执定址）、`resume_ok`（水位可补）、
 /// `reset_required`（水位不可补，须重拉快照）、`hello_ok`、`session_list_ok`
-/// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）。
+/// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）与
+/// `role_list_ok`（新建前选角色包）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
 /// 三类 `delta.p.kind` 的载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
 /// `process_event` 只校验 `ProcessEvent` 各变体共有的四字段，具体 `type` 载荷原样透传，
@@ -89,6 +90,9 @@ WireFrame parseFrame(String rawJson) {
       return SessionListOkFrame.fromEnvelope(decoded);
     case 'session_created':
       return SessionCreatedFrame.fromEnvelope(decoded);
+    case 'role_list_ok':
+      // 角色包列表：缺 packs 即契约违规（宿主构造点恒带），单条坏数据由类内跳过
+      return RoleListOkFrame.fromEnvelope(decoded);
     case 'attention':
       // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
       final kind = decoded['kind'];

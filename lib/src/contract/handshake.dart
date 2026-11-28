@@ -124,7 +124,7 @@ SubFrame buildSubFrame({required String sid}) {
 /// （`rid` 必填；`title` 可省，空串/纯空白按未给）。宿主回 `session_created{rid,sid,title}`
 /// 或 `err{rid,code}`；两类都按 `rid` 配对。
 final class SessionCreateRequestFrame extends WireFrame {
-  const SessionCreateRequestFrame({required this.rid, required this.title});
+  const SessionCreateRequestFrame({required this.rid, required this.title, required this.role});
 
   /// 上行请求 id（回执与错误帧都按它定址）。
   final String rid;
@@ -132,21 +132,54 @@ final class SessionCreateRequestFrame extends WireFrame {
   /// 会话标题（null = 让宿主用默认标题）。
   final String? title;
 
+  /// 要用的角色包名（null = 不指定，宿主走「用户默认 → 兜底包」链）。
+  ///
+  /// 手机传的是**用户选择**，不是已校验事实：宿主会过角色包目录编目，失效名按未指定处理。
+  final String? role;
+
   String toWireJson() => jsonEncode(<String, Object?>{
     't': 'session_create',
     'rid': rid,
     if (title != null) 'title': title,
+    if (role != null) 'role': role,
   });
 }
 
 /// 构造一条 `session_create` 上行帧。
 ///
-/// `rid` 空串 fail-fast：宿主会把它判坏帧并断连；标题空串归一为「未给」，
-/// 不在手机侧保留一个「空标题」这种假意图。
-SessionCreateRequestFrame buildSessionCreateFrame({required String rid, String? title}) {
+/// `rid` 空串 fail-fast：宿主会把它判坏帧并断连；标题 / 角色名空串归一为「未给」，
+/// 不在手机侧保留一个「空标题 / 空角色」这种假意图。
+SessionCreateRequestFrame buildSessionCreateFrame({
+  required String rid,
+  String? title,
+  String? role,
+}) {
   if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
-  final String trimmed = (title ?? '').trim();
-  return SessionCreateRequestFrame(rid: rid, title: trimmed.isEmpty ? null : trimmed);
+  final String trimmedTitle = (title ?? '').trim();
+  final String trimmedRole = (role ?? '').trim();
+  return SessionCreateRequestFrame(
+    rid: rid,
+    title: trimmedTitle.isEmpty ? null : trimmedTitle,
+    role: trimmedRole.isEmpty ? null : trimmedRole,
+  );
+}
+
+/// 角色包列表请求（`role_list`；跨会话，不带 sid）。
+///
+/// 手机「＋」在**建会话之前**取一次：此刻没有任何 sid 可定址，与 `session_list` 同族。
+final class RoleListRequestFrame extends WireFrame {
+  const RoleListRequestFrame({required this.rid});
+
+  /// 请求 id（宿主回执原样带回，用于对账；不参与定址）。
+  final String rid;
+
+  String toWireJson() => jsonEncode(<String, Object?>{'t': 'role_list', 'rid': rid});
+}
+
+/// 构造一条 `role_list` 上行帧（`rid` 空串 fail-fast，与其它请求帧同口径）。
+RoleListRequestFrame buildRoleListFrame({required String rid}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  return RoleListRequestFrame(rid: rid);
 }
 
 // ─── 下行帧解析（host → phone） ───────────────────────────────────────
@@ -184,7 +217,7 @@ final class HelloOkFrame extends WireFrame {
   /// PC 稳定标识（多窗口区分用）。
   final String pcId;
 
-  /// PC 下行能力声明（唯一已知取值 `process_events`；手机不得据此推断权限档）。
+  /// PC 下行能力声明（`process_events` / `role_list`；手机不得据此推断权限档）。
   final List<String> caps;
 
   /// 单帧字节上限。
@@ -210,6 +243,7 @@ final class SessionSummary {
     required this.origin,
     required this.lastOutcome,
     this.pendingConfirmCount,
+    this.activeRolePackName,
   });
 
   /// 从一条 JSON 对象构造；缺 `sessionId` / `title` / `updatedAt` 即抛。
@@ -222,6 +256,7 @@ final class SessionSummary {
       origin: _optionalString(json, 'origin'),
       lastOutcome: _optionalString(json, 'lastOutcome'),
       pendingConfirmCount: _optionalInt(json, 'pendingConfirmCount'),
+      activeRolePackName: _optionalString(json, 'activeRolePackName'),
     );
   }
 
@@ -246,6 +281,9 @@ final class SessionSummary {
   /// 该会话当前待裁决的审批数（0 / 缺省 = 没有待审批）。
   final int? pendingConfirmCount;
 
+  /// 该会话记录的角色包名（缺省 = 从未选过 / 旧档案）。
+  final String? activeRolePackName;
+
   /// 复制并覆盖待审批数（列表角标随提醒 / 裁决局部更新，不重拉整张列表）。
   ///
   /// ⚠️ 本类新增字段时必须同步这里：Dart 没有对象展开式拷贝，漏一行就是静默丢字段
@@ -258,6 +296,7 @@ final class SessionSummary {
     origin: origin,
     lastOutcome: lastOutcome,
     pendingConfirmCount: count,
+    activeRolePackName: activeRolePackName,
   );
 }
 
@@ -300,12 +339,13 @@ final class SessionListOkFrame extends WireFrame {
 ///
 /// `sid` 由宿主在创建那一刻生成并下发——手机**不得**自造或从列表差分反推：
 /// 身份必须由创建方生产，派生型身份会让「创建」与「首个事件」之间出现无身份窗口。
-/// 三个字段都必填：`rid` 配对本次请求，`sid`/`title` 是宿主实际落成的事实。
+/// 三个必填字段：`rid` 配对本次请求，`sid`/`title` 是宿主实际落成的事实。
 final class SessionCreatedFrame extends WireFrame {
   const SessionCreatedFrame({
     required this.rid,
     required this.sid,
     required this.title,
+    required this.role,
   });
 
   /// 从 `session_created` 封套构造；缺任一必填字段即抛 [FrameFormatException]。
@@ -314,6 +354,7 @@ final class SessionCreatedFrame extends WireFrame {
       rid: _requireString(envelope, 'rid'),
       sid: _requireString(envelope, 'sid'),
       title: _requireString(envelope, 'title'),
+      role: _optionalString(envelope, 'role'),
     );
   }
 
@@ -325,6 +366,75 @@ final class SessionCreatedFrame extends WireFrame {
 
   /// 宿主实际写入的展示名（不是手机传入值——手机传的标题可能被宿主规范化）。
   final String title;
+
+  /// 宿主实际落进会话元数据的角色包名（null = 未指定 / 手机选的名字被目录校验回落）。
+  ///
+  /// 手机只能拿它来回填界面：用自己选的名字回填，一旦宿主回落就是造假事实。
+  final String? role;
+}
+
+/// 一个可选角色包（`role_list_ok.packs` 的一行）。
+///
+/// 三字段与宿主 `BridgeRolePackMeta` 同形；`displayName` 缺省时宿主已回落为 `name`，
+/// 手机不再二次回落（两处回落会各自漂移）。
+final class RolePackMeta {
+  const RolePackMeta({
+    required this.name,
+    required this.displayName,
+    required this.description,
+  });
+
+  /// 从一条 JSON 对象构造；缺 `name` 即抛（没有名字的包无法回传给宿主）。
+  factory RolePackMeta.fromJson(Map<String, Object?> json) {
+    return RolePackMeta(
+      name: _requireString(json, 'name'),
+      displayName: _optionalString(json, 'displayName') ?? _requireString(json, 'name'),
+      description: _optionalString(json, 'description') ?? '',
+    );
+  }
+
+  /// 角色包名（写进会话 meta 的值，**不是**展示名）。
+  final String name;
+
+  /// 展示名（列表上给人看的）。
+  final String displayName;
+
+  /// 一句话定位描述（可为空串）。
+  final String description;
+}
+
+/// 角色包列表应答（`t:"role_list_ok"`）。
+///
+/// `defaultName` = 宿主的用户级默认包（没设过 = null）；手机只用来预选，
+/// 不据此写 meta（写 meta 的是宿主）。
+final class RoleListOkFrame extends WireFrame {
+  const RoleListOkFrame({required this.rid, required this.packs, required this.defaultName});
+
+  /// 从 `role_list_ok` 封套构造；`packs` 不是数组即抛。
+  factory RoleListOkFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final List<Object?> raw = _requireList(envelope, 'packs');
+    final List<RolePackMeta> packs = <RolePackMeta>[];
+    for (final Object? item in raw) {
+      // 单条坏数据跳过（不拖垮整张列表：没有列表用户连「不指定角色」都没得选）
+      if (item is! Map<String, Object?>) continue;
+      if (item['name'] is! String || (item['name'] as String).isEmpty) continue;
+      packs.add(RolePackMeta.fromJson(item));
+    }
+    return RoleListOkFrame(
+      rid: _optionalString(envelope, 'rid'),
+      packs: packs,
+      defaultName: _optionalString(envelope, 'defaultName'),
+    );
+  }
+
+  /// 与上行 `role_list.rid` 同值（可能缺省）。
+  final String? rid;
+
+  /// 可选角色包（宿主已按「工作包」过滤并排序）。
+  final List<RolePackMeta> packs;
+
+  /// 用户级默认角色包名（null = 没设过）。
+  final String? defaultName;
 }
 
 /// 取可选整数字段（缺省或 null = null；类型不符即违规）。
