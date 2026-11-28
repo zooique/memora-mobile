@@ -173,7 +173,7 @@ final class BridgeConnectionController extends ChangeNotifier {
         pairedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await _connectSaved(passcode: link.passcode);
-      notice = '本次连接不会保存（本平台暂不支持私有目录），关闭 App 后需重新导入连接串。';
+      notice = '本次连接不会保存（没有可用的私有目录），关闭 App 后需重新导入连接串。';
       _notify();
       return;
     }
@@ -428,10 +428,17 @@ final class BridgeConnectionController extends ChangeNotifier {
   }
 
   /// 局部更新某会话的待审批数（提醒到达 / 裁决完成时用；不重拉整张列表）。
-  void _setPendingCount(String sid, int count) {
+  ///
+  /// @param onlyIfZero 只在该项当前为 0 时才写入（`true` = 仅点亮角标，不用猜测值覆盖
+  ///   宿主下发的准确计数）。`attention` 帧只带单个 `requestId`、不带 count，
+  ///   若直接写 1，会把列表刷新得到的「2 个待审批」改错成 1。
+  void _setPendingCount(String sid, int count, {bool onlyIfZero = false}) {
     bool changed = false;
     sessions = sessions.map((SessionSummary item) {
       if (item.sessionId != sid) return item;
+      final int current = item.pendingConfirmCount ?? 0;
+      if (onlyIfZero && current > 0) return item; // 已有准确值，不覆盖
+      if (current == count) return item; // 同值不重写，避免无关帧触发整页重建
       changed = true;
       return item.withPendingConfirmCount(count > 0 ? count : null);
     }).toList(growable: false);
@@ -463,7 +470,9 @@ final class BridgeConnectionController extends ChangeNotifier {
     // ── 跨会话：待审批数（主页角标的唯一更新点）──
     switch (frame) {
       case ConfirmAttentionFrame attention:
-        _setPendingCount(attention.sid, 1);
+        // 只保证角标「亮」，不猜数量：宿主 attention 帧无 count，覆盖会把准确值改坏
+        // （精确值来自列表刷新 / 快照里的 pendingConfirmCount）
+        _setPendingCount(attention.sid, 1, onlyIfZero: true);
       case StatusDeltaFrame status when status.phase != 'confirm-pending':
         // 相位离开待审批 ⇒ 该项已裁决 / 已失效（与宿主同一判据，不自己猜 requestId）
         _setPendingCount(status.sid, 0);
@@ -570,9 +579,21 @@ final class BridgeConnectionController extends ChangeNotifier {
   }
 
   /// 默认设备展示名（宿主设备表里显示；不承担身份判据）。
+  ///
+  /// ⚠️ `Platform.localHostname` 在 Android / iOS 恒为 `localhost`（平台限制），
+  /// 直接拼进去只会得到 `memora (localhost)`——对辨认设备毫无帮助，还会被误读成
+  /// 「这台电脑叫 localhost」。故移动端只报平台类别；拿真实机型需平台通道或新依赖，
+  /// 当前不为一个展示名引入。
   String _defaultDeviceName() {
     final String hostname = Platform.localHostname.trim();
-    return hostname.isEmpty ? 'memora phone' : 'memora ($hostname)';
+    final bool hostnameUsable =
+        hostname.isNotEmpty && hostname != 'localhost' && hostname != '127.0.0.1';
+    if (!hostnameUsable) {
+      if (Platform.isAndroid) return 'Android 手机';
+      if (Platform.isIOS) return 'iPhone';
+      return 'memora phone';
+    }
+    return 'memora ($hostname)';
   }
 
   /// 通知监听者（dispose 后静默，避免页面已销毁还 setState）。

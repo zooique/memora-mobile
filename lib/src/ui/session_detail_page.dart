@@ -161,9 +161,16 @@ class _PhaseBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String phase = view?.phase ?? 'loading';
+    // ⚠️ 相位有两套词表，本字段会同时收到二者，映射必须全覆盖（2026-11-28 排雷）：
+    //   · 快照帧 `p.state.phase`（内核 TurnState）：idle / running / waiting / settled
+    //   · 状态增量帧 `p.phase`（宿主 remotePhaseOf 折算）：idle / running /
+    //     waiting-ask / waiting-pause / confirm-pending
+    // 只照其中一套写，另一套会落到 default 显示「载入中」——暂停时看起来像卡死。
     final (String label, Color color) = switch (phase) {
       'running' => ('生成中', Colors.blue),
       'waiting' => ('等待输入', Colors.orange),
+      'waiting-ask' => ('等你回答', Colors.orange),
+      'waiting-pause' => ('已暂停', Colors.orange),
       'settled' => ('已收场', Colors.green),
       'confirm-pending' => ('待审批', Colors.deepOrange),
       'idle' => ('空闲', Colors.grey),
