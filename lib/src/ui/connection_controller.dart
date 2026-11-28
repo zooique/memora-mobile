@@ -19,6 +19,8 @@ import '../contract/pairing_link.dart';
 import '../transport/bridge_client.dart';
 import '../transport/pairing_profile.dart';
 import '../transport/pinned_tls_client.dart';
+// 过程事件增量合并判据（纯函数，可离线单测；控制器只负责接线）
+import 'process_event_merge.dart';
 
 /// 连接状态（UI 只渲染它，不自行推断）。
 enum BridgeConnectionStatus {
@@ -538,6 +540,14 @@ final class BridgeConnectionController extends ChangeNotifier {
         if (status.phase != 'confirm-pending') view.attention.clear();
       case AppendTextDeltaFrame append when append.sid == view.sid:
         _appendText(view, append.roundId, append.text);
+      case ProcessEventDeltaFrame delta when delta.sid == view.sid:
+        // 过程事件增量：只做数据入列（幂等 / 排序 / 占位轮判据在纯函数里，可离线单测）
+        view.rounds = mergeProcessEvent(
+          rounds: view.rounds,
+          roundId: delta.roundId,
+          eventSeq: delta.eventSeq,
+          event: delta.event,
+        );
       case ConfirmAttentionFrame attention when attention.sid == view.sid:
         // 同一 requestId 不重复入列（宿主可能重发提醒）
         if (!view.attention.any((item) => item.requestId == attention.requestId)) {

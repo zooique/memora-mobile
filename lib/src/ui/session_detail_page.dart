@@ -12,6 +12,8 @@ library;
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+
+import 'process_timeline.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
@@ -406,6 +408,11 @@ class _RoundCard extends StatelessWidget {
     final String assistantText = _contentOf(round['assistantMessage']);
     final bool truncated = round['truncated'] == true;
     final bool running = round['status'] == 'running';
+    // 过程事件：快照里的原始数组；缺失 / 非数组按空表（不是错误）
+    final Object? rawEvents = round['processEvents'];
+    final List<Object?> processEvents = rawEvents is List<Object?>
+        ? rawEvents
+        : const <Object?>[];
     return Padding(
       // 轮与轮的间距放大：长对话里靠留白分轮，不靠分隔线（分隔线会碎片化长文）
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -423,6 +430,8 @@ class _RoundCard extends StatelessWidget {
               child: Text(userText, style: const TextStyle(height: 1.45)),
             ),
           const SizedBox(height: 6),
+          // 过程时间线放在正文之前：生成中时正文还没到，过程是唯一「它在干活」的证据
+          if (processEvents.isNotEmpty) ProcessTimeline(events: processEvents),
           if (assistantText.isNotEmpty) ...<Widget>[
             // 助手正文加身份标识：长对话里「谁在说」不能只靠上下文推
             Row(
