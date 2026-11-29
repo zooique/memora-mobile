@@ -297,6 +297,9 @@
             "content": "log-21"
           }
         ],
+        "changedFiles": [
+          "lib/main.dart"
+        ],
         "truncated": {
           "processEvents": 3,
           "assistantLog": 2

@@ -19,6 +19,8 @@ import 'process_timeline.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
+// 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
+import 'files_page.dart';
 
 /// 会话详情页。
 ///
@@ -314,6 +316,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                             form: _sid == widget.controller.assistantSid
                                 ? RoundForm.assistant
                                 : RoundForm.self,
+                            // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
+                            onOpenChangedFile: (String path) {
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => FileViewPage(
+                                    api: widget.controller,
+                                    root: 0,
+                                    path: path,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                         ),
                 ),
@@ -753,6 +767,7 @@ class RoundCard extends StatelessWidget {
     required this.round,
     required this.sessionRole,
     this.form = RoundForm.self,
+    this.onOpenChangedFile,
   });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
@@ -763,6 +778,12 @@ class RoundCard extends StatelessWidget {
 
   /// 形态：工作会话（self，默认）/ memora 宝（assistant）。分叉信号来自宿主的 assistantSid。
   final RoundForm form;
+
+  /// 点击本轮改动文件时的回调（父层负责导航到文件预览；null = 行不可点）。
+  ///
+  /// 组件只上报路径，不直接依赖 FilesApi / Navigator——展示与导航解耦，
+  /// 测试可注入假回调，页面层换导航实现不牵动卡片。
+  final ValueChanged<String>? onOpenChangedFile;
 
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
@@ -778,6 +799,18 @@ class RoundCard extends StatelessWidget {
     final String assistantText = _contentOf(round['assistantMessage']);
     final bool truncated = round['truncated'] == true;
     final bool running = round['status'] == 'running';
+    // 每轮文件改动清单：宿主落盘快照（主根相对 POSIX）。缺省 / 非数组 / 坏条目一律跳过——
+    // 展示字段的问题不拒整帧（与提问解析同一宽容口径）。仅已收场轮显示，运行中不闪。
+    final Object? rawChangedFiles = round['changedFiles'];
+    final List<String> changedFiles = rawChangedFiles is List<Object?>
+        ? rawChangedFiles
+            .whereType<String>()
+            .where((String p) => p.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+    final Object? rawStatus = round['status'];
+    final bool settled =
+        rawStatus is String && rawStatus != 'running' && rawStatus != 'pending';
     // 过程事件：快照里的原始数组；缺失 / 非数组按空表（不是错误）
     final Object? rawEvents = round['processEvents'];
     final List<Object?> processEvents = rawEvents is List<Object?>
@@ -900,6 +933,31 @@ class RoundCard extends StatelessWidget {
               '（这一轮内容过长，移动端只显示截断后的部分）',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
             ),
+          ],
+          // 每轮文件改动清单（只读）：正文底部、过程时间线之外；点击进文件预览。
+          // 宝形态整段隐藏（微信心智，与 PC body[data-form='assistant'] 同口径）。
+          if (!isAssistant && settled && changedFiles.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              '本轮改动了 ${changedFiles.length} 个文件',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+            ),
+            for (final String path in changedFiles)
+              InkWell(
+                onTap: onOpenChangedFile == null ? null : () => onOpenChangedFile!(path),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: colors.primary),
+                  ),
+                ),
+              ),
           ],
             // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
             // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；

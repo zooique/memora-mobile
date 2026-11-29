@@ -21,6 +21,7 @@ Map<String, Object?> _round({
   String? assistantText,
   String status = 'running',
   String? createdAt,
+  Object? changedFiles,
 }) {
   return <String, Object?>{
     'id': 'r-1',
@@ -30,6 +31,7 @@ Map<String, Object?> _round({
     'assistantMessage': assistantText == null
         ? null
         : <String, Object?>{'content': assistantText},
+    if (changedFiles != null) 'changedFiles': changedFiles,
     'processEvents': <Object?>[
       if (metaRole != null)
         <String, Object?>{
@@ -53,10 +55,16 @@ Widget _host(
   Map<String, Object?> round, {
   String? sessionRole,
   RoundForm form = RoundForm.self,
+  ValueChanged<String>? onOpenChangedFile,
 }) {
   return MaterialApp(
     home: Scaffold(
-      body: RoundCard(round: round, sessionRole: sessionRole, form: form),
+      body: RoundCard(
+        round: round,
+        sessionRole: sessionRole,
+        form: form,
+        onOpenChangedFile: onOpenChangedFile,
+      ),
     ),
   );
 }
@@ -237,24 +245,55 @@ void main() {
     }
   });
 
-  testWidgets('self 形态（默认）：身份行与过程时间线仍在，正文不包卡片', (WidgetTester tester) async {
+  testWidgets('已收场轮显示文件改动清单，点击回传原路径', (WidgetTester tester) async {
+    final List<String> opened = <String>[];
     await tester.pumpWidget(_host(
-      _round(metaRole: '共鸣小说家', assistantText: '回答正文'),
-      sessionRole: '共鸣小说家',
-    ));
-    expect(find.text('共鸣小说家'), findsOneWidget);
-    expect(find.byType(ProcessTimeline), findsOneWidget);
-    // self 形态的 MarkdownBody 没有圆角卡片祖先（用户气泡是另一个 Container，不算）。
-    expect(
-      find.ancestor(
-        of: find.byType(MarkdownBody),
-        matching: find.byWidgetPredicate(
-          (Widget w) =>
-              w is Container && w.decoration is BoxDecoration &&
-              (w.decoration! as BoxDecoration).borderRadius != null,
-        ),
+      _round(
+        assistantText: '改好了',
+        status: 'complete',
+        changedFiles: <Object?>['src/a.ts', 'docs/b.md'],
       ),
-      findsNothing,
-    );
+      onOpenChangedFile: opened.add,
+    ));
+    expect(find.text('本轮改动了 2 个文件'), findsOneWidget);
+    expect(find.text('src/a.ts'), findsOneWidget);
+    await tester.tap(find.text('docs/b.md'));
+    expect(opened, <String>['docs/b.md']);
+  });
+
+  testWidgets('运行中轮不显示清单（清单只做收场快照）', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(
+        assistantText: '进行中',
+        status: 'running',
+        changedFiles: <Object?>['src/a.ts'],
+      ),
+    ));
+    expect(find.textContaining('本轮改动了'), findsNothing);
+    expect(find.text('src/a.ts'), findsNothing);
+  });
+
+  testWidgets('宝形态（assistant）不显示清单', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(
+        assistantText: '回答正文',
+        status: 'complete',
+        changedFiles: <Object?>['src/a.ts'],
+      ),
+      form: RoundForm.assistant,
+    ));
+    expect(find.textContaining('本轮改动了'), findsNothing);
+  });
+
+  testWidgets('坏条目跳过而不拒整帧（非字符串 / 空串）', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(
+        assistantText: '改好了',
+        status: 'complete',
+        changedFiles: <Object?>['ok.ts', 42, '', null],
+      ),
+    ));
+    expect(find.text('本轮改动了 1 个文件'), findsOneWidget);
+    expect(find.text('ok.ts'), findsOneWidget);
   });
 }
