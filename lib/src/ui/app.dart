@@ -6,7 +6,7 @@
 ///   - 设置页是路由，不进主页主体；
 ///   - 宝对话与工作会话共用同一个详情页（只是 sid 不同）——一个视图，两个目的地。
 ///
-/// 边界：这里只装配主题、控制器与路由；会话数据 / 帧解析 / 网络 / 连接状态各有真源
+/// 边界：这里只装配主题、控制器、路由与前后台事件；会话数据 / 帧解析 / 网络 / 连接状态各有真源
 /// （`lib/src/contract/`、`lib/src/transport/`、`lib/src/ui/connection_controller.dart`）。
 library;
 
@@ -64,8 +64,8 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-/// [HomePage] 的状态：控制器生命周期 + 设置页路由。
-class _HomePageState extends State<HomePage> {
+/// [HomePage] 的状态：控制器生命周期 + 设置页路由 + 前后台切换重连。
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   /// 连接控制器（注入则复用，否则自建；自建的那份由本页负责 dispose）。
   late final BridgeConnectionController _controller;
   late final bool _ownsController;
@@ -73,16 +73,29 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _controller = widget.controller ?? BridgeConnectionController(store: widget.profileStore);
+    _controller =
+        widget.controller ??
+        BridgeConnectionController(store: widget.profileStore);
     _ownsController = widget.controller == null;
     // 恢复已保存的档案（注入的控制器由调用方决定何时恢复，避免重复触发网络连接）
     if (_ownsController) unawaited(_controller.loadSaved());
+    // 手机切网 / 熄屏后回到前台：Wi-Fi 与蜂窝切换会让旧 socket 静默失效，
+    // 这里只负责「回到前台」这个时机的通知，是否要连由控制器判（SSOT 在控制器）。
+    WidgetsBinding.instance.addObserver(this);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsController) _controller.dispose();
     super.dispose();
+  }
+
+  /// 回到前台时按需重连（已连接 / 正在连接时控制器会自己忽略）。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    unawaited(_controller.reconnectIfNeededOnResume());
   }
 
   @override
@@ -92,7 +105,8 @@ class _HomePageState extends State<HomePage> {
       onOpenSettings: () {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (BuildContext context) => SettingsPage(controller: _controller),
+            builder: (BuildContext context) =>
+                SettingsPage(controller: _controller),
           ),
         );
       },

@@ -1,0 +1,322 @@
+/// 多端点回退的**编排**测试（用假连接，不起真 socket）。
+///
+/// 覆盖四件事：
+///   ① 主端点网络失败 → 次端点成功，并把命中的端点提升为首选且落盘；
+///   ② 证书身份不符（TLS 握手）→ 立即失败，**不换端点**（安全不变量优先于连通率）；
+///   ③ 全失败 → 上屏文案列出所有已尝试地址；
+///   ④ 总预算生效 → 前一个端点吃光预算后，不再发起下一个；
+/// 另加两条运行期事实：
+///   ⑤ 已连接后帧流报错（socket 静默断掉）→ 状态如实变「连接失败」；
+///   ⑥ 回前台重连只在该动手时动手（已连接 / 连接中不重复发起）。
+library;
+
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:memora_mobile/memora_mobile.dart';
+import 'package:memora_mobile/src/ui/connection_controller.dart';
+
+void main() {
+  group('多端点回退', () {
+    test('主端点 socket 失败 → 次端点成功并提升为首选（落盘）', () async {
+      final _MemoryStore store = _MemoryStore();
+      final List<String> attempts = <String>[];
+      // 主端点网络不可达；次端点正常
+      final _FakeBridge primary = _FakeBridge(
+        failWith: const SocketException('主端点不通'),
+      );
+      final _FakeBridge secondary = _FakeBridge();
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: store,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              final String text = '$host:$port';
+              attempts.add(text);
+              return text == '192.168.1.9:41234' ? primary : secondary;
+            },
+      )..profile = _profileWithBackup();
+
+      await controller.reconnect();
+
+      expect(controller.status, BridgeConnectionStatus.connected);
+      // 命中的次端点被提升为首选：档案顺序是唯一真源，不另存 lastGood
+      expect(controller.profile!.endpoint, '10.0.0.5:41234');
+      expect(attempts, <String>['192.168.1.9:41234', '10.0.0.5:41234']);
+      expect(store.saved, isNotNull);
+      expect(store.saved!.endpoint, '10.0.0.5:41234');
+    });
+
+    test('证书身份不符（TLS 握手失败）→ 立即失败，不换端点', () async {
+      final List<String> attempts = <String>[];
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts.add('$host:$port');
+              return _FakeBridge(failWith: HandshakeException('服务端证书不匹配'));
+            },
+      )..profile = _profileWithBackup();
+
+      await controller.reconnect();
+
+      expect(controller.status, BridgeConnectionStatus.failed);
+      // 只试了首选：换地址成功会掩盖「这个地址后面不是同一台 PC」
+      expect(attempts, <String>['192.168.1.9:41234']);
+      expect(controller.error, contains('证书校验失败'));
+    });
+
+    test('全部端点失败 → 文案列出所有已尝试地址', () async {
+      final List<String> attempts = <String>[];
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts.add('$host:$port');
+              return _FakeBridge(failWith: const SocketException('不通'));
+            },
+      )..profile = _profileWithBackup();
+
+      await controller.reconnect();
+
+      expect(controller.status, BridgeConnectionStatus.failed);
+      expect(attempts.length, 2);
+      expect(controller.error, contains('192.168.1.9:41234'));
+      expect(controller.error, contains('10.0.0.5:41234'));
+      // 网络失败不把原因归到某一个地址（失败可能来自附加端点）
+      expect(controller.error, contains('连不上 PC'));
+    });
+
+    test('总预算生效：前一个端点吃光预算后不再尝试下一个', () async {
+      final List<String> attempts = <String>[];
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        // 总预算压到 30ms，首个端点故意花 80ms 才失败
+        endpointTotalBudget: const Duration(milliseconds: 30),
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts.add('$host:$port');
+              return _FakeBridge(
+                failWith: const SocketException('不通'),
+                openDelay: const Duration(milliseconds: 80),
+              );
+            },
+      )..profile = _profileWithBackup();
+
+      await controller.reconnect();
+
+      expect(controller.status, BridgeConnectionStatus.failed);
+      // 预算已耗尽 ⇒ 第二个端点根本不该被拨
+      expect(attempts, <String>['192.168.1.9:41234']);
+    });
+  });
+
+  group('运行期连接事实', () {
+    test('已连接后帧流报错 → 状态如实变失败（不永远显示已连接）', () async {
+      final _FakeBridge bridge = _FakeBridge();
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) => bridge,
+      )..profile = _profileWithBackup();
+
+      await controller.reconnect();
+      expect(controller.status, BridgeConnectionStatus.connected);
+
+      // 模拟 socket 静默断开：BridgeClient 把错误送进帧流
+      bridge.emitError(const SocketException('桥连接已关闭'));
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.status, BridgeConnectionStatus.failed);
+      expect(controller.error, isNotNull);
+    });
+
+    test('回到前台：已连接不重连，失败才重连', () async {
+      final List<String> attempts = <String>[];
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts.add('$host:$port');
+              return _FakeBridge();
+            },
+      )..profile = _profileWithBackup();
+
+      controller.status = BridgeConnectionStatus.connected;
+      await controller.reconnectIfNeededOnResume();
+      expect(attempts, isEmpty);
+
+      controller.status = BridgeConnectionStatus.failed;
+      await controller.reconnectIfNeededOnResume();
+      expect(attempts, isNotEmpty);
+      expect(controller.status, BridgeConnectionStatus.connected);
+    });
+  });
+}
+
+/// 一条带一个附加端点的档案（首选 `192.168.1.9`，备用 `10.0.0.5`）。
+PairingProfile _profileWithBackup() {
+  return const PairingProfile(
+    host: '192.168.1.9',
+    port: 41234,
+    serverCertDerBase64: 'AAA',
+    phoneFp: 'AAAA',
+    deviceName: '测试机',
+    clientCertPem:
+        '-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n',
+    clientKeyPem:
+        '-----BEGIN PRIVATE KEY-----\nAA\n-----END PRIVATE KEY-----\n',
+    pairedAt: 0,
+    extraEndpoints: <PairingEndpoint>[
+      PairingEndpoint(host: '10.0.0.5', port: 41234),
+    ],
+  );
+}
+
+/// 内存档案存储（只关心「命中端点有没有落盘」）。
+final class _MemoryStore implements PairingProfileStore {
+  /// 最近一次写入的档案。
+  PairingProfile? saved;
+
+  @override
+  Future<PairingProfile?> load() async => saved;
+
+  @override
+  Future<PairingProfile> saveFromLink(
+    PairingLink link, {
+    required String deviceName,
+  }) {
+    throw UnimplementedError('回退测试不走导入路径');
+  }
+
+  @override
+  Future<void> save(PairingProfile profile) async {
+    saved = profile;
+  }
+
+  @override
+  Future<void> clear() async {
+    saved = null;
+  }
+}
+
+/// 假桥连接：按构造参数决定 open 成功 / 失败与耗时，其余能力不参与本测试。
+final class _FakeBridge implements RemoteBridge {
+  /// 构造。
+  ///
+  /// @param failWith  open 时抛出的异常；null = 握手成功
+  /// @param openDelay open 前的故意耗时（用来测总预算）
+  _FakeBridge({this.failWith, this.openDelay = Duration.zero});
+
+  /// open 要抛的异常（null = 成功）。
+  final Object? failWith;
+
+  /// open 的故意耗时。
+  final Duration openDelay;
+
+  /// 下行帧流（测试里只用来注入一次连接错误）。
+  final StreamController<WireFrame> _frames =
+      StreamController<WireFrame>.broadcast();
+
+  @override
+  Stream<WireFrame> get frames => _frames.stream;
+
+  @override
+  Future<HelloOkFrame> open({Duration? connectTimeout}) async {
+    if (openDelay > Duration.zero) {
+      await Future<void>.delayed(openDelay);
+    }
+    final Object? failure = failWith;
+    if (failure != null) throw failure;
+    return const HelloOkFrame(
+      serverTime: 0,
+      pcId: 'test-pc',
+      caps: <String>[],
+      maxFrame: 1048576,
+      credit: 0,
+      assistantSid: null,
+    );
+  }
+
+  @override
+  Future<SessionListOkFrame> requestSessionList({Duration? timeout}) async {
+    return const SessionListOkFrame(
+      sessions: <SessionSummary>[],
+      archivedIds: <String>[],
+      assistantSid: null,
+    );
+  }
+
+  /// 模拟连接层把错误送进帧流（socket 静默断开）。
+  void emitError(Object error) => _frames.addError(error);
+
+  @override
+  Future<void> close() async {
+    if (!_frames.isClosed) await _frames.close();
+  }
+
+  @override
+  Future<SessionCreatedFrame> createSession({String? title, String? role}) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<RoleListOkFrame> requestRoleList() {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<FsRootsFrame> requestFsRoots() {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<FsDirFrame> requestFsList({required int root, required String path}) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<FsFileFrame> requestFsRead({required int root, required String path}) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<SnapshotFrame> subscribe(String sid) {
+    throw UnimplementedError();
+  }
+
+  @override
+  void sendRaw(String jsonText) {
+    throw UnimplementedError();
+  }
+}

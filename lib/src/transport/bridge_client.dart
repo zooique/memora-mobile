@@ -48,8 +48,49 @@ final class BridgeErrorException implements Exception {
 /// 单帧等待上限（超过即判定链路异常，避免 await 永久挂起）。
 const Duration _frameTimeout = Duration(seconds: 15);
 
+/// 连接控制器依赖的桥能力面（窄接口）。
+///
+/// 为什么单独抽接口：控制器需要「建连 → 取列表 → 订阅 / 发帧」这一整组能力，
+/// 但测试不应该真的开 socket。接口只声明控制器实际调用的方法，真实实现是
+/// [BridgeClient]；测试注入假实现即可覆盖多端点回退的编排（顺序 / 中止 / 文案 / 预算）。
+/// 接口里不放 TLS 配置、`loopback` 构造这些实现细节——它们不该成为控制器的依赖。
+abstract interface class RemoteBridge {
+  /// 下行帧流（旁听用；请求-应答仍走各自 await）。
+  Stream<WireFrame> get frames;
+
+  /// 建连并完成 hello 握手（`connectTimeout` 是本次 open 的总时限）。
+  Future<HelloOkFrame> open({Duration? connectTimeout});
+
+  /// 请求会话列表（`timeout` 缺省沿用单帧全局上限）。
+  Future<SessionListOkFrame> requestSessionList({Duration? timeout});
+
+  /// 新建会话。
+  Future<SessionCreatedFrame> createSession({String? title, String? role});
+
+  /// 取可选角色包列表。
+  Future<RoleListOkFrame> requestRoleList();
+
+  /// 取工作区根名称列表。
+  Future<FsRootsFrame> requestFsRoots();
+
+  /// 列某根下某相对路径。
+  Future<FsDirFrame> requestFsList({required int root, required String path});
+
+  /// 读某根下某相对路径的文本。
+  Future<FsFileFrame> requestFsRead({required int root, required String path});
+
+  /// 订阅某会话并返回首帧快照。
+  Future<SnapshotFrame> subscribe(String sid);
+
+  /// 发送一帧原始 JSON 文本。
+  void sendRaw(String jsonText);
+
+  /// 关闭连接（幂等）。
+  Future<void> close();
+}
+
 /// 远程桥客户端（一个实例 = 一条连接）。
-final class BridgeClient {
+final class BridgeClient implements RemoteBridge {
   /// 构造客户端（LAN / 直连档：wss + 证书固定）。
   ///
   /// [pinned] 决定 TLS 证书与 DER 固定；[phoneFp] 必须是手机证书 DER 的
@@ -136,7 +177,8 @@ final class BridgeClient {
 
   /// 建立连接并完成 hello 握手。
   ///
-  /// @param connectTimeout 单个端点的时限（TCP/TLS 建连与 hello 应答各自受它约束）；
+  /// @param connectTimeout **本次 open 的总时限**：TCP/TLS 建连与 hello 应答共享它，
+  ///   不是各自一份（各自一份时一个慢端点最坏会花掉两倍时限，把回退拖长）；
   ///   null = 沿用既有默认（连接 10s / 帧 15s），不改变旧调用方行为。
   ///   多端点回退必须传它：否则一个路由不通的端点会把「换地址」拖成几十秒。
   /// @returns 宿主 `hello_ok` 帧
@@ -145,6 +187,18 @@ final class BridgeClient {
   Future<HelloOkFrame> open({Duration? connectTimeout}) async {
     if (_closed) throw StateError('BridgeClient 已关闭');
     if (_socket != null) throw StateError('BridgeClient 已连接');
+    // 单端点总时限的计时起点（null = 旧调用方，不收紧任何阶段）
+    final Stopwatch? attemptClock = connectTimeout == null
+        ? null
+        : (Stopwatch()..start());
+    // 剩余时限（已耗尽时返回 zero，由调用点决定是「拒绝继续」还是「立即超时」）
+    Duration? remainingBudget() {
+      final Duration? budget = connectTimeout;
+      if (budget == null || attemptClock == null) return null;
+      final Duration left = budget - attemptClock.elapsed;
+      return left.isNegative ? Duration.zero : left;
+    }
+
     // 两档的差别只在这一处：LAN/直连走 wss + 证书固定，回环档走明文 ws（仅本机）
     HttpClient? client;
     final PinnedTlsClient? pin = pinned;
@@ -180,6 +234,11 @@ final class BridgeClient {
 
     // 先挂等待再发帧：宿主对合法 hello 的应答可能在任何时刻到达，
     // 「先发后等」会把已到达的帧丢进广播流（无订阅者时即丢失）。
+    // 建连已吃光时限就立即失败：不留下一个没人等的 reply（迟到帧会变成未处理错误）。
+    final Duration? replyTimeout = remainingBudget();
+    if (replyTimeout != null && replyTimeout <= Duration.zero) {
+      throw TimeoutException('端点建连后已用尽单端点时限（$connectTimeout）');
+    }
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) => frame is HelloOkFrame || frame is ErrFrame,
     );
@@ -191,10 +250,10 @@ final class BridgeClient {
         passcode: passcode,
       ).toWireJson(),
     );
-    // 「连上了但不是本宿主」也要及时止损：hello 应答同样受单端点时限约束
-    final WireFrame result = connectTimeout == null
+    // 「连上了但不是本宿主」也要及时止损：hello 应答同样受剩余时限约束
+    final WireFrame result = replyTimeout == null
         ? await reply
-        : await reply.timeout(connectTimeout);
+        : await reply.timeout(replyTimeout);
     if (result is ErrFrame) {
       throw BridgeErrorException(
         phase: 'handshake',
@@ -207,12 +266,17 @@ final class BridgeClient {
   }
 
   /// 请求会话列表。
-  Future<SessionListOkFrame> requestSessionList() async {
+  ///
+  /// @param timeout 本次应答的等待上限；null = 沿用单帧全局上限（15s）。
+  ///   多端点回退必须传剩余预算：否则「hello 通了但列表不回」会卡满 15s，
+  ///   把「总预算」变成只在循环开头检查的装饰。
+  Future<SessionListOkFrame> requestSessionList({Duration? timeout}) async {
     final String rid = _nextRid();
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) =>
           frame is SessionListOkFrame ||
           (frame is ErrFrame && frame.rid == rid),
+      timeout: timeout,
     );
     _send(buildSessionListFrame(rid: rid).toWireJson());
     final WireFrame result = await reply;
@@ -415,9 +479,14 @@ final class BridgeClient {
 
   /// 等一个满足条件的帧；超时即抛（不把「没回」当成功）。
   ///
+  /// @param timeout 等待上限；null = 单帧全局上限（15s）。
+  ///
   /// 用「手动订阅 + 定时器」而不是 `stream.where(...).first.timeout(...)`：
   /// 后者的超时**不会取消**底层订阅，超时后仍留一个监听器等下一帧（长连接里是慢性泄漏）。
-  Future<WireFrame> _awaitFrame(bool Function(WireFrame) matches) {
+  Future<WireFrame> _awaitFrame(
+    bool Function(WireFrame) matches, {
+    Duration? timeout,
+  }) {
     final Object? fatal = _fatalError;
     if (fatal != null) return Future<WireFrame>.error(fatal);
     final Completer<WireFrame> completer = Completer<WireFrame>();
@@ -431,9 +500,11 @@ final class BridgeClient {
         if (!completer.isCompleted) completer.completeError(error);
       },
     );
-    timer = Timer(_frameTimeout, () {
+    timer = Timer(timeout ?? _frameTimeout, () {
       if (!completer.isCompleted) {
-        completer.completeError(TimeoutException('等待宿主帧超时（$_frameTimeout）'));
+        completer.completeError(
+          TimeoutException('等待宿主帧超时（${timeout ?? _frameTimeout}）'),
+        );
       }
     });
     unawaited(

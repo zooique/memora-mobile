@@ -24,7 +24,11 @@ class HomeView extends StatefulWidget {
   ///
   /// @param controller     连接控制器
   /// @param onOpenSettings 打开设置页（路由由外壳持有，本视图不自己 push 设置）
-  const HomeView({super.key, required this.controller, required this.onOpenSettings});
+  const HomeView({
+    super.key,
+    required this.controller,
+    required this.onOpenSettings,
+  });
 
   /// 连接控制器。
   final BridgeConnectionController controller;
@@ -64,8 +68,11 @@ class _HomeViewState extends State<HomeView> {
   void _openSession(String sid, String title) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) =>
-            SessionDetailPage(controller: widget.controller, sid: sid, title: title),
+        builder: (BuildContext context) => SessionDetailPage(
+          controller: widget.controller,
+          sid: sid,
+          title: title,
+        ),
       ),
     );
   }
@@ -115,7 +122,9 @@ class _HomeViewState extends State<HomeView> {
                 leading: const Icon(Icons.remove_circle_outline),
                 title: const Text('不指定'),
                 subtitle: Text(
-                  defaultName.isEmpty ? '由 PC 按默认包创建' : '由 PC 按默认包创建，当前默认：$defaultName',
+                  defaultName.isEmpty
+                      ? '由 PC 按默认包创建'
+                      : '由 PC 按默认包创建，当前默认：$defaultName',
                 ),
                 onTap: () => Navigator.of(sheetContext).pop(''),
               ),
@@ -123,7 +132,9 @@ class _HomeViewState extends State<HomeView> {
                 ListTile(
                   leading: const Icon(Icons.badge_outlined),
                   title: Text(pack.displayName),
-                  subtitle: pack.description.isEmpty ? null : Text(pack.description),
+                  subtitle: pack.description.isEmpty
+                      ? null
+                      : Text(pack.description),
                   // 「默认」标记只认宿主给的 defaultName：手机不猜哪个是默认
                   trailing: pack.name == defaultName ? const Text('默认') : null,
                   onTap: () => Navigator.of(sheetContext).pop(pack.name),
@@ -139,7 +150,10 @@ class _HomeViewState extends State<HomeView> {
   Widget build(BuildContext context) {
     final BridgeConnectionController controller = widget.controller;
     // 分档判据单点：controller 现在保留全量（含留存档），这里按唯一纯函数切成互斥三组。
-    final SessionGrouped groups = partitionSessions(controller.sessions, controller.archivedIds);
+    final SessionGrouped groups = partitionSessions(
+      controller.sessions,
+      controller.archivedIds,
+    );
     final List<SessionSummary> current = switch (_group) {
       SessionGroup.recent => groups.recent,
       SessionGroup.archived => groups.archived,
@@ -160,7 +174,13 @@ class _HomeViewState extends State<HomeView> {
               icon: const Icon(Icons.folder_outlined),
               tooltip: '工作区文件',
             ),
-          _ConnectionChip(status: controller.status, onTap: widget.onOpenSettings),
+          _ConnectionChip(
+            status: controller.status,
+            // 只展示档案真源里的当前地址：命中端点的顺序提升由控制器写回 profile，
+            // 这里不另存 lastGood / 不按 host 猜「LAN 还是公网」。
+            endpoint: controller.profile?.endpoint,
+            onTap: widget.onOpenSettings,
+          ),
           IconButton(
             onPressed: widget.onOpenSettings,
             icon: const Icon(Icons.settings_outlined),
@@ -175,7 +195,8 @@ class _HomeViewState extends State<HomeView> {
           // 底部留白避开右下「＋」：24 + 按钮高 56 + 安全间距，否则最后一条会话被盖住
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
           children: <Widget>[
-            if (controller.error != null) _ErrorBanner(message: controller.error!),
+            if (controller.error != null)
+              _ErrorBanner(message: controller.error!),
             _AssistantEntry(controller: controller, onOpen: _openSession),
             // 整机空态（没连上 / PC 上没有会话）优先于分档：此时切档没有意义。
             if (controller.sessions.isEmpty)
@@ -188,7 +209,8 @@ class _HomeViewState extends State<HomeView> {
                   SessionGroup.archived: groups.archived.length,
                   SessionGroup.hosted: groups.hosted.length,
                 },
-                onChanged: (SessionGroup group) => setState(() => _group = group),
+                onChanged: (SessionGroup group) =>
+                    setState(() => _group = group),
               ),
               if (current.isEmpty)
                 const _EmptyGroup()
@@ -220,12 +242,22 @@ class _HomeViewState extends State<HomeView> {
 }
 
 /// 连接状态胶囊（点它进设置；如实显示四态，不把「连接中」写成「已连接」）。
+///
+/// 已连接时多显示一行当前端点：用户据此判断走的是局域网还是公网，
+/// 排查「换网后连不上」时不必再翻设置页。
 class _ConnectionChip extends StatelessWidget {
   /// 构造状态胶囊。
-  const _ConnectionChip({required this.status, required this.onTap});
+  const _ConnectionChip({
+    required this.status,
+    required this.endpoint,
+    required this.onTap,
+  });
 
   /// 当前连接状态。
   final BridgeConnectionStatus status;
+
+  /// 当前档案地址（`host:port`；未导入档案时 null）。
+  final String? endpoint;
 
   /// 点击回调（进设置）。
   final VoidCallback onTap;
@@ -238,25 +270,51 @@ class _ConnectionChip extends StatelessWidget {
       BridgeConnectionStatus.failed => ('连接失败', Colors.red),
       BridgeConnectionStatus.idle => ('未连接', Colors.grey),
     };
+    // 只有已连接才展示端点：连接中 / 失败时地址可能正在切换或已不可用，
+    // 此时展示错误文案（含已尝试地址）比一个不再代表的地址更有用。
+    final String? shownEndpoint = status == BridgeConnectionStatus.connected
+        ? endpoint
+        : null;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(999),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        // AppBar 横向空间有限：长主机名截断，不让状态胶囊把标题挤没
+        constraints: const BoxConstraints(maxWidth: 160),
         decoration: BoxDecoration(
           color: color.withValues(alpha: 0.12),
           borderRadius: BorderRadius.circular(999),
         ),
-        child: Row(
+        child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(label, style: TextStyle(color: color, fontSize: 12)),
+              ],
             ),
-            const SizedBox(width: 6),
-            Text(label, style: TextStyle(color: color, fontSize: 12)),
+            if (shownEndpoint != null)
+              Padding(
+                padding: const EdgeInsets.only(left: 14, top: 1),
+                child: Text(
+                  shownEndpoint,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: color, fontSize: 10),
+                ),
+              ),
           ],
         ),
       ),
@@ -278,7 +336,8 @@ class _AssistantEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String? assistantSid = controller.assistantSid;
-    final bool connected = controller.status == BridgeConnectionStatus.connected;
+    final bool connected =
+        controller.status == BridgeConnectionStatus.connected;
     final bool enabled = connected && assistantSid != null;
     final ColorScheme colors = Theme.of(context).colorScheme;
     return Card(
@@ -351,7 +410,9 @@ class _SessionTabs extends StatelessWidget {
                     textAlign: TextAlign.center,
                     style: Theme.of(context).textTheme.labelLarge?.copyWith(
                       color: group == current ? colors.primary : colors.outline,
-                      fontWeight: group == current ? FontWeight.w700 : FontWeight.w400,
+                      fontWeight: group == current
+                          ? FontWeight.w700
+                          : FontWeight.w400,
                     ),
                   ),
                 ),
@@ -407,12 +468,17 @@ class _SessionTile extends StatelessWidget {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final int pending = session.pendingConfirmCount ?? 0;
     // 待审批优先，「最近结果」让位：有活要你批时，历史结果不该抢注意力
-    final (String, Color)? outcome =
-        pending > 0 ? null : _outcomeLabel(session.lastOutcome, colors);
+    final (String, Color)? outcome = pending > 0
+        ? null
+        : _outcomeLabel(session.lastOutcome, colors);
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       child: ListTile(
-        title: Text(session.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        title: Text(
+          session.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         // 副行只放「人能读的时间 + 已发生的结果」；消息条数不上屏（见 _outcomeLabel 注释）
         subtitle: Row(
           mainAxisSize: MainAxisSize.min,
@@ -423,10 +489,16 @@ class _SessionTile extends StatelessWidget {
               Container(
                 width: 5,
                 height: 5,
-                decoration: BoxDecoration(color: outcome.$2, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: outcome.$2,
+                  shape: BoxShape.circle,
+                ),
               ),
               const SizedBox(width: 4),
-              Text(outcome.$1, style: TextStyle(color: outcome.$2, fontSize: 12)),
+              Text(
+                outcome.$1,
+                style: TextStyle(color: outcome.$2, fontSize: 12),
+              ),
             ],
           ],
         ),
@@ -511,7 +583,11 @@ class _EmptySessions extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 32),
       child: Column(
         children: <Widget>[
-          Icon(Icons.forum_outlined, size: 48, color: Theme.of(context).colorScheme.outline),
+          Icon(
+            Icons.forum_outlined,
+            size: 48,
+            color: Theme.of(context).colorScheme.outline,
+          ),
           const SizedBox(height: 12),
           Text(title, style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 6),
@@ -551,7 +627,10 @@ class _ErrorBanner extends StatelessWidget {
           Icon(Icons.error_outline, size: 18, color: colors.onErrorContainer),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(message, style: TextStyle(color: colors.onErrorContainer)),
+            child: Text(
+              message,
+              style: TextStyle(color: colors.onErrorContainer),
+            ),
           ),
         ],
       ),

@@ -6,7 +6,9 @@ library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:memora_mobile/memora_mobile.dart';
 import 'package:memora_mobile/src/ui/app.dart';
+import 'package:memora_mobile/src/ui/connection_controller.dart';
 
 void main() {
   testWidgets('单主页：无底部导航栏，宝入口与设置路由都在', (WidgetTester tester) async {
@@ -29,5 +31,30 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('契约层 OK'), findsOneWidget);
+  });
+
+  testWidgets('已连接时状态区显示当前端点（判断走 LAN 还是公网）', (WidgetTester tester) async {
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
+    // 直接摆出「已连接 + 有档案」这一事实：状态区只读档案真源里的 endpoint
+    controller.profile = const PairingProfile(
+      host: '192.168.1.9',
+      port: 41234,
+      serverCertDerBase64: 'AAA',
+      phoneFp: 'AAAA',
+      deviceName: '测试机',
+      clientCertPem:
+          '-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n',
+      clientKeyPem:
+          '-----BEGIN PRIVATE KEY-----\nAA\n-----END PRIVATE KEY-----\n',
+      pairedAt: 0,
+    );
+    controller.status = BridgeConnectionStatus.connected;
+
+    await tester.pumpWidget(MemoraMobileApp(controller: controller));
+
+    expect(find.text('已连接'), findsOneWidget);
+    expect(find.text('192.168.1.9:41234'), findsOneWidget);
   });
 }

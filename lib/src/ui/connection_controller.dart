@@ -134,16 +134,81 @@ abstract interface class FilesApi {
   String describeError(Object error);
 }
 
+/// 单端点会话的工厂（测试注入假实现；生产实现 = [BridgeClient]）。
+///
+/// 为什么工厂而不是直接 new：多端点回退的编排（顺序 / 中止 / 文案 / 预算）只有
+/// 用假连接才能在单测里稳定复现——真 socket 既慢又受网络环境影响。
+typedef RemoteBridgeFactory =
+    RemoteBridge Function({
+      required String host,
+      required int port,
+      required PairingProfile profile,
+      required String? passcode,
+    });
+
 /// 连接控制器（一个 App 实例一份）。
 final class BridgeConnectionController extends ChangeNotifier
     implements FilesApi {
   /// 构造。
   ///
   /// @param store 档案存储；null = 本平台没有可靠私有目录（本次连接不会保存）
-  BridgeConnectionController({required this.store});
+  /// @param sessionFactory 连接工厂（测试注入假实现；null = 生产用 [BridgeClient]）
+  /// @param endpointAttemptTimeout 单端点单次尝试的总时限（建连 + 握手 + 取列表共享）
+  /// @param endpointTotalBudget 多端点总预算（所有端点尝试共用）
+  BridgeConnectionController({
+    required this.store,
+    RemoteBridgeFactory? sessionFactory,
+    @visibleForTesting
+    this.endpointAttemptTimeout = _defaultEndpointAttemptTimeout,
+    @visibleForTesting this.endpointTotalBudget = _defaultEndpointTotalBudget,
+  }) : _sessionFactory = sessionFactory ?? _buildBridgeClient;
 
   /// 档案存储（持久化真源）。
   final PairingProfileStore? store;
+
+  /// 连接工厂（唯一造连接的口子）。
+  final RemoteBridgeFactory _sessionFactory;
+
+  /// 单端点单次尝试的总时限（建连 / 握手 / 取列表共享同一份，不是各一份）。
+  ///
+  /// 4s 的依据：局域网通常 <1s；公网直连 / 弱网下 TCP+TLS 约 1–2s。3s 对公网首连
+  /// （含 DNS 解析）偏紧，4s 留出余量，同时 12s 总预算仍能把「所有地址都不通」压在一屏等待内。
+  @visibleForTesting
+  final Duration endpointAttemptTimeout;
+
+  /// 多端点总预算：超过即停止尝试，避免所有地址都半死不活时无限等待。
+  ///
+  /// 这是**真正的总上限**：每次尝试拿到的时限 = min(单端点时限, 剩余预算)，
+  /// 且取会话列表也用剩余时限（否则「列表不回」会卡满 15s 帧超时，预算名不副实）。
+  @visibleForTesting
+  final Duration endpointTotalBudget;
+
+  /// 单端点尝试时限的默认值（生产口径）。
+  static const Duration _defaultEndpointAttemptTimeout = Duration(seconds: 4);
+
+  /// 多端点总预算的默认值（生产口径）。
+  static const Duration _defaultEndpointTotalBudget = Duration(seconds: 12);
+
+  /// 生产工厂：用档案里的身份材料造真连接。
+  static RemoteBridge _buildBridgeClient({
+    required String host,
+    required int port,
+    required PairingProfile profile,
+    required String? passcode,
+  }) {
+    return BridgeClient(
+      host: host,
+      port: port,
+      pinned: PinnedTlsClient(
+        expectedServerCertificateDerBase64: profile.serverCertDerBase64,
+        clientCertificatePem: profile.clientCertPem,
+        clientKeyPem: profile.clientKeyPem,
+      ),
+      deviceId: profile.deviceName,
+      phoneFp: profile.phoneFp,
+      passcode: passcode,
+    );
+  }
 
   /// 当前状态。
   BridgeConnectionStatus status = BridgeConnectionStatus.idle;
@@ -178,7 +243,7 @@ final class BridgeConnectionController extends ChangeNotifier
   String? notice;
 
   /// 当前连接（未连接 = null）。
-  BridgeClient? _client;
+  RemoteBridge? _client;
 
   /// 帧订阅（连接建立后挂上；断开 / 重连时取消）。
   StreamSubscription<WireFrame>? _frameSub;
@@ -235,8 +300,8 @@ final class BridgeConnectionController extends ChangeNotifier
   }
 
   /// 取一个**可发文件请求**的客户端（未连接 / 未声明能力即抛，由页面就地显示原因）。
-  BridgeClient _requireClient() {
-    final BridgeClient? client = _client;
+  RemoteBridge _requireClient() {
+    final RemoteBridge? client = _client;
     if (client == null) throw StateError('还没有连上 PC。');
     if (!canBrowseFiles) throw StateError('当前连接的 PC 版本不支持浏览文件。');
     return client;
@@ -331,7 +396,11 @@ final class BridgeConnectionController extends ChangeNotifier
   }
 
   /// 用已保存的档案重连（之后每次启动 / 断线重连都走这里，**不需要口令**）。
+  ///
+  /// 已在连接中就直接返回：生命周期恢复与下拉刷新可能同时触发，
+  /// 两路并发建连会让后完成的那条覆盖先完成的连接（并多花一次写盘）。
   Future<void> reconnect() async {
+    if (status == BridgeConnectionStatus.connecting) return;
     if (profile == null) {
       error = '还没有导入配对连接串。';
       status = BridgeConnectionStatus.failed;
@@ -344,9 +413,23 @@ final class BridgeConnectionController extends ChangeNotifier
     await _connectSaved(passcode: null);
   }
 
+  /// App 回到前台时的按需重连（生命周期入口的唯一落点）。
+  ///
+  /// 只在「有档案且当前没连上 / 连接已失败」时动手：
+  ///   - 已连接：什么都不做（socket 是否真的活着由帧流错误兜底，见 [_onLinkError]）；
+  ///   - 正在连接：不重复发起。
+  Future<void> reconnectIfNeededOnResume() async {
+    if (profile == null) return;
+    if (status == BridgeConnectionStatus.connected ||
+        status == BridgeConnectionStatus.connecting) {
+      return;
+    }
+    await reconnect();
+  }
+
   /// 刷新会话列表（复用现有连接；未连接时退回 [reconnect]）。
   Future<void> refreshSessions() async {
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (client == null) {
       await reconnect();
       return;
@@ -378,7 +461,7 @@ final class BridgeConnectionController extends ChangeNotifier
     String? title,
     String? role,
   }) async {
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (client == null) {
       error = '还没有连上 PC。';
       _notify();
@@ -425,7 +508,7 @@ final class BridgeConnectionController extends ChangeNotifier
   /// - 请求失败 → 返回 null，原因写进 [error]。
   /// @returns 列表应答；不可用时 null
   Future<RoleListOkFrame?> loadRolePacks() async {
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (client == null) return null;
     if (!_caps.contains('role_list')) return null;
     try {
@@ -461,7 +544,7 @@ final class BridgeConnectionController extends ChangeNotifier
       rounds: <Map<String, Object?>>[],
     );
     _notify();
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (client == null) {
       activeView?.error = '还没有连上 PC。';
       _notify();
@@ -494,7 +577,7 @@ final class BridgeConnectionController extends ChangeNotifier
   /// @returns 是否已交给宿主
   Future<bool> answerQuestion(List<String> answers) async {
     final SessionView? view = activeView;
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (view == null || client == null) return false;
     if (view.questions.isEmpty) return false;
     // 位次契约闸：数量必须与待答提问一致（缺项用空串占位，不得少传）
@@ -526,7 +609,7 @@ final class BridgeConnectionController extends ChangeNotifier
   /// @returns 是否已交给宿主（`false` 时 [SessionView.error] 或 [notice] 有原因）
   Future<bool> sendPrompt(String text) async {
     final SessionView? view = activeView;
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (view == null || client == null) return false;
     final String body = text.trim();
     if (body.isEmpty) return false;
@@ -554,7 +637,7 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 应答一张审批卡（批准 / 拒绝）。
   Future<void> answerConfirm(String requestId, bool approved) async {
     final SessionView? view = activeView;
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     if (view == null || client == null) return;
     try {
       final ConfirmAnswerCommandFrame frame = buildConfirmAnswerFrame(
@@ -596,18 +679,13 @@ final class BridgeConnectionController extends ChangeNotifier
     super.dispose();
   }
 
-  /// 单端点连接时限（TCP/TLS 建连 + hello 应答各自受它约束）。
-  ///
-  /// 多端点回退只对「本机不可达」有意义；一个不通的地址不该把换地址拖成几十秒。
-  static const Duration _endpointConnectTimeout = Duration(seconds: 3);
-
-  /// 多端点总预算：超过即停止尝试，避免所有地址都半死不活时无限等待。
-  static const Duration _endpointTotalBudget = Duration(seconds: 12);
-
   /// 用当前档案建连（口令只在首次导入时非空）。
   ///
   /// 端点顺序 = 档案首选 → 附加候选（`hp` 落盘后的顺序）。命中端点会被提升为首选并
   /// 落盘（仅顺序变化时写），下次启动先试它。
+  ///
+  /// 时限是**真上限**，不是只看循环开头：每次尝试拿到的时限 = min(单端点时限, 剩余总预算)，
+  /// `open` 与「取会话列表」共用这次尝试的剩余时间（`open` 内部建连与握手也共享它）。
   ///
   /// 失败分类（不合并成一句「连接失败」）：
   ///   - 宿主有语义应答（`BridgeErrorException`）/ 证书身份不符（TLS 握手）：立即中止，
@@ -617,40 +695,64 @@ final class BridgeConnectionController extends ChangeNotifier
     final PairingProfile? saved = profile;
     if (saved == null) return;
     await _closeClient();
-    final Stopwatch budget = Stopwatch()..start();
+    final DateTime startedAt = DateTime.now();
     final List<String> attempted = <String>[];
     Object? lastError;
     for (final PairingEndpoint candidate in saved.endpoints) {
-      if (budget.elapsed >= _endpointTotalBudget) break;
+      final Duration remaining =
+          endpointTotalBudget - DateTime.now().difference(startedAt);
+      if (remaining <= Duration.zero) break;
       attempted.add(candidate.text);
-      final BridgeClient client = BridgeClient(
+      // 单次尝试的时限：不超过单端点上限，也不超过总预算剩余（总预算才是硬上限）
+      final Duration attemptTimeout = remaining < endpointAttemptTimeout
+          ? remaining
+          : endpointAttemptTimeout;
+      final DateTime attemptDeadline = DateTime.now().add(attemptTimeout);
+      // 这次尝试还剩多少时间（建连 / 握手 / 取列表共享同一个 deadline）
+      Duration left() {
+        final Duration rest = attemptDeadline.difference(DateTime.now());
+        return rest.isNegative ? Duration.zero : rest;
+      }
+
+      final RemoteBridge client = _sessionFactory(
         host: candidate.host,
         port: candidate.port,
-        pinned: PinnedTlsClient(
-          expectedServerCertificateDerBase64: saved.serverCertDerBase64,
-          clientCertificatePem: saved.clientCertPem,
-          clientKeyPem: saved.clientKeyPem,
-        ),
-        deviceId: saved.deviceName,
-        phoneFp: saved.phoneFp,
+        profile: saved,
         passcode: passcode,
       );
       try {
-        final HelloOkFrame hello = await client.open(
-          connectTimeout: _endpointConnectTimeout,
+        final HelloOkFrame hello = await client.open(connectTimeout: left());
+        final Duration listTimeout = left();
+        if (listTimeout <= Duration.zero) {
+          throw TimeoutException('端点 ${candidate.text} 建连后已无剩余时间取会话列表');
+        }
+        final SessionListOkFrame list = await client.requestSessionList(
+          timeout: listTimeout,
         );
         // 能力声明随连接生效：旧宿主没有 role_list 就不发（发出去是断线，不是降级）
         _caps = hello.caps.toSet();
-        final SessionListOkFrame list = await client.requestSessionList();
         _applySessionList(list);
         _client = client;
         status = BridgeConnectionStatus.connected;
         error = null;
-        // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）
+        // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）。
+        // onError 必须有：socket 静默断掉时把「已连接」如实改成「连接失败」，
+        // 否则 UI 会永远显示已连接，生命周期恢复也不会重连。
         await _frameSub?.cancel();
-        _frameSub = client.frames.listen(_onFrame);
-        await _promoteEndpoint(saved, candidate);
+        _frameSub = client.frames.listen(
+          _onFrame,
+          onError: (Object error) => _onLinkError(client, error),
+        );
+        // 顺序提升先在内存生效：状态区立刻显示真正命中的端点；
+        // 落盘随后进行，不让磁盘 IO 拖延「已连接」上屏。
+        final PairingProfile promoted = saved.promotedTo(
+          host: candidate.host,
+          port: candidate.port,
+        );
+        final bool orderChanged = !identical(promoted, saved);
+        if (orderChanged) profile = promoted;
         _notify();
+        if (orderChanged) await _persistProfile(promoted);
         return;
       } on Object catch (connectError) {
         await client.close();
@@ -668,6 +770,20 @@ final class BridgeConnectionController extends ChangeNotifier
     _notify();
   }
 
+  /// 连接在运行期死掉：把「已连接」如实改成「连接失败」，留给 UI 重连 / 生命周期恢复。
+  ///
+  /// 只处理当前连接的错误：旧连接的迟到错误不能把新连接标成失败。
+  void _onLinkError(RemoteBridge failedClient, Object error) {
+    if (_disposed || !identical(_client, failedClient)) return;
+    status = BridgeConnectionStatus.failed;
+    // 注意：参数名 error 会遮蔽同名字段，必须写 this.error（否则失败原因上不了屏）
+    this.error = describeError(error);
+    // 连接已不可用：关掉它，下次 reconnect 从干净状态开始（不在这里自动重连，
+    // 避免断网抖动时无限重试；用户下拉刷新 / 回前台会触发重连）
+    unawaited(_closeClient());
+    _notify();
+  }
+
   /// 命中端点是否应当「立即中止回退」。
   ///
   /// 证书身份不符（pin 不变但握手失败）绝不换端点重试：换地址若成功了，
@@ -679,19 +795,10 @@ final class BridgeConnectionController extends ChangeNotifier
         error is StateError;
   }
 
-  /// 把命中的端点提升为首选并落盘（顺序未变则不写）。
+  /// 把命中端点的顺序落盘（顺序未变时不写）。
   ///
   /// 写盘失败不回滚已建立的连接：只是下次少了「先试上次成功地址」的优化。
-  Future<void> _promoteEndpoint(
-    PairingProfile saved,
-    PairingEndpoint candidate,
-  ) async {
-    final PairingProfile promoted = saved.promotedTo(
-      host: candidate.host,
-      port: candidate.port,
-    );
-    if (identical(promoted, saved)) return;
-    profile = promoted;
+  Future<void> _persistProfile(PairingProfile promoted) async {
     final PairingProfileStore? profileStore = store;
     if (profileStore == null) return;
     try {
@@ -702,13 +809,22 @@ final class BridgeConnectionController extends ChangeNotifier
   }
 
   /// 全部端点失败时的上屏文案（列出已尝试地址，便于用户判断该改哪一端）。
+  ///
+  /// 网络类失败（[SocketException]）不在这里复述单个地址：`describeError` 会绑定
+  /// `profile.endpoint`（档案首选），但失败可能来自最后一个附加端点——那是错的归因。
+  /// 具体试过哪些地址由括号里的清单给出，主句只说事实：「连不上 PC」。
   String _describeAllEndpointsFailed(
     List<String> attempted,
     Object? lastError,
   ) {
-    final String base = lastError == null
-        ? '连接失败：没有可用的 PC 地址。'
-        : describeError(lastError);
+    final String base;
+    if (lastError == null) {
+      base = '连接失败：没有可用的 PC 地址。';
+    } else if (lastError is SocketException) {
+      base = '连不上 PC：请确认地址 / 端口 / 防火墙，或重新导入连接串。';
+    } else {
+      base = describeError(lastError);
+    }
     if (attempted.length <= 1) return base;
     return '$base（已尝试 ${attempted.join('、')}）';
   }
@@ -754,7 +870,7 @@ final class BridgeConnectionController extends ChangeNotifier
     activeView = null;
     // 能力声明属于这条连接：断开即失效（新连接由新的 hello_ok 重新声明）
     _caps = const <String>{};
-    final BridgeClient? client = _client;
+    final RemoteBridge? client = _client;
     _client = null;
     if (client != null) {
       try {
