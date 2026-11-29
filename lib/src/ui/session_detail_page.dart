@@ -861,17 +861,67 @@ String? _clockTime(Object? raw) {
   return '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
 }
 
-/// 整链复制文本：本轮用户提问 + 本轮全部回答正文，空行分隔。
+/// 整链复制文本：本轮用户提问 + 本轮全部回答正文（含暂停-续跑的前序段），空行分隔。
 ///
 /// 对齐 PC `roundFooterView.ts` 的 `roundChainText`：复制的是**本轮**问答的原始
 /// Markdown，不是整个会话所有轮次（那是另一个动作，PC 没有）。各段 trim 后过滤空段，
-/// 与宿主「空段不进链」口径一致；两段都空返回空串（不往剪贴板塞空白）。
-String _roundChainText(String userText, String assistantText) {
+/// 与宿主「空段不进链」口径一致；全空返回空串（不往剪贴板塞空白）。
+String _roundChainText(String userText, List<String> assistantSegments) {
   final List<String> parts = <String>[
     if (userText.trim().isNotEmpty) userText.trim(),
-    if (assistantText.trim().isNotEmpty) assistantText.trim(),
+    for (final String segment in assistantSegments)
+      if (segment.trim().isNotEmpty) segment.trim(),
   ];
   return parts.join('\n\n');
+}
+
+/// 宝内部种子的发送者名（与宿主 `shared/constants.ts` 的 `INTERNAL_SEED_SENDER` **逐字同值**）。
+///
+/// 为什么必须镜像而不是自造标记：宿主已用这一个判据让「实时回声」与「历史重放」两路同时
+/// 跳过该 user 气泡（2026-11-18 / 11-20 真机实锤：内部唤醒指令被画成用户输入）。手机是
+/// 第三个消费面，若另立字段或另写字面量，就会在某一侧漏掉而同屏出现「不是用户输入的用户气泡」。
+/// 真正的用户托管输入 `name` 是 `memora宝`（`HOSTED_SENDER_NAME`），与本值不同，不会误伤。
+const String _INTERNAL_SEED_SENDER = '__internal_settlement_seed__';
+
+/// 这条 user 输入是否为宝内部种子（判据 = `RoundMessage.name`，与宿主 `isInternalSeedSender` 同口径）。
+bool _isInternalSeed(Object? message) {
+  if (message is! Map<String, Object?>) return false;
+  return message['name'] == _INTERNAL_SEED_SENDER;
+}
+
+/// 读前序回答段（`round.assistantLog`）：只取有正文的段，坏条目跳过。
+List<String> _assistantSegments(Object? raw) {
+  if (raw is! List<Object?>) return const <String>[];
+  final List<String> out = <String>[];
+  for (final Object? item in raw) {
+    if (item is! Map<String, Object?>) continue;
+    final Object? content = item['content'];
+    if (content is String && content.trim().isNotEmpty) out.add(content);
+  }
+  return out;
+}
+
+/// 读宿主裁剪计数（`round.truncated` 是对象，不是布尔）。
+///
+/// 宿主 `trimRound` 只在真发生裁剪时带该字段：`{ processEvents, assistantLog }`。
+/// 缺省 / 非对象 / 两个计数都为 0 ⇒ null（不显示提示）。
+({int processEvents, int assistantLog})? _truncatedCounts(Object? raw) {
+  if (raw is! Map<String, Object?>) return null;
+  final Object? events = raw['processEvents'];
+  final Object? log = raw['assistantLog'];
+  final int droppedEvents = events is int && events > 0 ? events : 0;
+  final int droppedLog = log is int && log > 0 ? log : 0;
+  if (droppedEvents == 0 && droppedLog == 0) return null;
+  return (processEvents: droppedEvents, assistantLog: droppedLog);
+}
+
+/// 截断提示文案：说清「没显示多少」，不冒充看到了全部。
+String _truncatedText(({int processEvents, int assistantLog}) counts) {
+  final List<String> parts = <String>[
+    if (counts.processEvents > 0) '更早的 ${counts.processEvents} 条过程',
+    if (counts.assistantLog > 0) '${counts.assistantLog} 段前序回答',
+  ];
+  return '（这一轮内容过长，手机端未显示 ${parts.join('与')}）';
 }
 
 /// 轮卡片形态（与 PC `body[data-form]` 同构：**一套组件两种形态**，不复制两份渲染代码）。
@@ -974,12 +1024,25 @@ class RoundCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
-    final String userText = _contentOf(round['userMessage']);
+    // 宝内部种子轮（唤醒 / 补派等内部触发）：按宿主同一判据只进模型上下文、不进用户时间线。
+    // 宿主实时回声与历史重放都跳过该 user 气泡；手机若不跟判，内部提示词会被伪装成用户输入。
+    final bool internalSeed = _isInternalSeed(round['userMessage']);
+    final String userText = internalSeed ? '' : _contentOf(round['userMessage']);
     // 用户附件按 sha256 查本地留影：命中显示缩略图，miss 显示诚实文字卡。
-    // 不按位次对齐（宿主可能拒收某张图），不造空 src。
-    final List<Widget> imagePreviews = _imagePreviews(round['userMessage'], colors);
+    // 不按位次对齐（宿主可能拒收某张图），不造空 src。内部种子轮整块不画（含附件）。
+    final List<Widget> imagePreviews = internalSeed
+        ? const <Widget>[]
+        : _imagePreviews(round['userMessage'], colors);
     final String assistantText = _contentOf(round['assistantMessage']);
-    final bool truncated = round['truncated'] == true;
+    // 暂停-续跑的前序回答段（宿主 `assistantLog`）：只画末段会让用户看不到前半截。
+    // 逐段原样渲染，段与段之间留一点缝；空段不占位。
+    final List<String> assistantSegments = <String>[
+      ..._assistantSegments(round['assistantLog']),
+      if (assistantText.isNotEmpty) assistantText,
+    ];
+    // 截断信号是**对象**（宿主 `trimRound` 的计数），不是布尔——按对象读，读不到即未裁剪。
+    final ({int processEvents, int assistantLog})? truncated =
+        _truncatedCounts(round['truncated']);
     final bool running = round['status'] == 'running';
     // 每轮文件改动清单：宿主落盘快照（主根相对 POSIX）。缺省 / 非数组 / 坏条目一律跳过——
     // 展示字段的问题不拒整帧（与提问解析同一宽容口径）。仅已收场轮显示，运行中不闪。
@@ -1003,7 +1066,7 @@ class RoundCard extends StatelessWidget {
     // 底栏时间只在本轮有合法起点 ts 时才算出来；空 ts / 非法格式 = null（不显示）。
     final String? clock = _clockTime(round['createdAt']);
     // 整链文本在 build 期算一次：底栏复制按钮消费；空串时不建按钮（不往剪贴板塞空白）。
-    final String chainText = _roundChainText(userText, assistantText);
+    final String chainText = _roundChainText(userText, assistantSegments);
     // 形态分叉单点：assistant = memora 宝微信心智（隐藏身份行与过程轨迹、正文包卡片）。
     final bool isAssistant = form == RoundForm.assistant;
     return Padding(
@@ -1090,13 +1153,14 @@ class RoundCard extends StatelessWidget {
           // 生成中时正文还没到，过程是唯一「它在干活」的证据——但这条只对 self 成立。
           if (!isAssistant && processEvents.isNotEmpty)
             ProcessTimeline(events: processEvents),
-          if (assistantText.isNotEmpty) ...<Widget>[
+          if (assistantSegments.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
             // 助手正文走 Markdown 渲染（对齐 PC webview）：粗体 / 列表 / 代码块不再裸着显示
             // `**` 星号。selectable=true 保留系统长按复制菜单——不因渲染富文本丢掉复制能力。
             // 样式说明：不传 styleSheet。markdown_plus 的 MarkdownStyleSheet.fromTheme
             // 收 SDK `flutter/material` 的 ThemeData，与本仓 `material_ui` 的同名类型不同源
             // （实测类型错误），手造整套 styleSheet 又是第二份样式真源——故走包默认主题。
+            // 多段 = 暂停-续跑的前序回答 + 末段；按出现顺序逐段渲染，段间留 10px。
             if (isAssistant)
               // 宝页：灰底圆角卡片（PC 助手窗微信心智），右留空不铺满；正文组件与 self 同一份。
               Align(
@@ -1113,18 +1177,48 @@ class RoundCard extends StatelessWidget {
                       ),
                       borderRadius: BorderRadius.circular(10),
                     ),
-                    child: MarkdownBody(data: assistantText, selectable: true),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        for (
+                          int index = 0;
+                          index < assistantSegments.length;
+                          index++
+                        ) ...<Widget>[
+                          if (index > 0) const SizedBox(height: 10),
+                          MarkdownBody(
+                            data: assistantSegments[index],
+                            selectable: true,
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ),
               )
             else
-              MarkdownBody(data: assistantText, selectable: true),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  for (
+                    int index = 0;
+                    index < assistantSegments.length;
+                    index++
+                  ) ...<Widget>[
+                    if (index > 0) const SizedBox(height: 10),
+                    MarkdownBody(
+                      data: assistantSegments[index],
+                      selectable: true,
+                    ),
+                  ],
+                ],
+              ),
           ] else if (running)
             Text('生成中…', style: TextStyle(color: colors.outline)),
-          if (truncated) ...<Widget>[
+          if (truncated != null) ...<Widget>[
             const SizedBox(height: 4),
             Text(
-              '（这一轮内容过长，移动端只显示截断后的部分）',
+              _truncatedText(truncated),
               style: Theme.of(
                 context,
               ).textTheme.bodySmall?.copyWith(color: colors.outline),

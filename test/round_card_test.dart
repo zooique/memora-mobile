@@ -22,16 +22,24 @@ Map<String, Object?> _round({
   String status = 'running',
   String? createdAt,
   Object? changedFiles,
+  Object? assistantLog,
+  Object? truncated,
+  String? userName,
 }) {
   return <String, Object?>{
     'id': 'r-1',
     'status': status,
     'createdAt': createdAt,
-    'userMessage': <String, Object?>{'content': '帮我写个开头'},
+    'userMessage': <String, Object?>{
+      'content': '帮我写个开头',
+      if (userName != null) 'name': userName,
+    },
     'assistantMessage': assistantText == null
         ? null
         : <String, Object?>{'content': assistantText},
     if (changedFiles != null) 'changedFiles': changedFiles,
+    if (assistantLog != null) 'assistantLog': assistantLog,
+    if (truncated != null) 'truncated': truncated,
     'processEvents': <Object?>[
       if (metaRole != null)
         <String, Object?>{
@@ -302,5 +310,113 @@ void main() {
     await tester.tap(find.text('本轮改动了 1 个文件'));
     await tester.pump();
     expect(find.text('ok.ts'), findsOneWidget);
+  });
+
+  testWidgets('裁剪计数按对象读，提示没显示多少（不再是永不触发的布尔）', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '回答正文',
+          truncated: <String, Object?>{'processEvents': 7, 'assistantLog': 3},
+        ),
+      ),
+    );
+    expect(find.textContaining('更早的 7 条过程'), findsOneWidget);
+    expect(find.textContaining('3 段前序回答'), findsOneWidget);
+
+    // 未裁剪（字段缺省）不提示——不拿假信号吓人
+    await tester.pumpWidget(_host(_round(assistantText: '回答正文')));
+    expect(find.textContaining('手机端未显示'), findsNothing);
+  });
+
+  testWidgets('暂停-续跑的前序回答一起渲染，整链复制含全部段', (WidgetTester tester) async {
+    String? written;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '最后一段',
+          assistantLog: <Object?>[
+            <String, Object?>{'content': '第一段'},
+            <String, Object?>{'content': ''},
+            <String, Object?>{'content': '第二段'},
+          ],
+        ),
+      ),
+    );
+    // 前序段与末段都上屏（空段跳过）
+    expect(find.textContaining('第一段', findRichText: true), findsOneWidget);
+    expect(find.textContaining('第二段', findRichText: true), findsOneWidget);
+    expect(find.textContaining('最后一段', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.byTooltip('复制整轮问答'));
+    await tester.pump();
+    expect(written, '帮我写个开头\n\n第一段\n\n第二段\n\n最后一段');
+  });
+
+  testWidgets('宝内部种子轮不画用户气泡，内部指令也不进复制链', (WidgetTester tester) async {
+    String? written;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '本轮汇报：已完成',
+          userName: '__internal_settlement_seed__',
+        ),
+      ),
+    );
+    // 内部唤醒指令只进模型上下文：不上用户气泡
+    expect(
+      find.byWidgetPredicate(
+        (Widget w) => w is SelectableText && w.data == '帮我写个开头',
+      ),
+      findsNothing,
+    );
+    // 助手主动汇报正文照常显示
+    expect(find.textContaining('本轮汇报', findRichText: true), findsOneWidget);
+
+    await tester.tap(find.byTooltip('复制整轮问答'));
+    await tester.pump();
+    expect(written, '本轮汇报：已完成');
+  });
+
+  testWidgets('真正由 memora宝 发送的托管输入仍画用户气泡（不误伤）', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(_round(assistantText: '收到', userName: 'memora宝')));
+    expect(
+      find.byWidgetPredicate(
+        (Widget w) => w is SelectableText && w.data == '帮我写个开头',
+      ),
+      findsOneWidget,
+    );
   });
 }

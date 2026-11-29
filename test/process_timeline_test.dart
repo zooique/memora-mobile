@@ -81,4 +81,150 @@ void main() {
     expect(find.textContaining('1 拦下'), findsOneWidget);
     expect(find.textContaining('失败'), findsNothing);
   });
+
+  testWidgets('只有 narrate 时如实报事件条数，不显示 0 条', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('narrate', 1, <String, Object?>{'content': '我先看看'}),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('1 条过程记录'), findsOneWidget);
+    expect(find.textContaining('0 条'), findsNothing);
+  });
+
+  testWidgets('进行中的工具进折叠摘要', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'read_file',
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('正在执行 read_file'), findsOneWidget);
+  });
+
+  testWidgets('出错 / 中断原因进明细（不再只说「停了」）', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('error', 1, <String, Object?>{
+                'message': '连接被重置',
+                'category': 'connection',
+              }),
+              ev('aborted', 2, <String, Object?>{'reason': 'x', 'stopReason': 'user'}),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.textContaining('2 条过程记录'));
+    await tester.pump();
+    expect(find.textContaining('出错'), findsOneWidget);
+    expect(find.textContaining('连接错误：连接被重置'), findsOneWidget);
+    expect(find.textContaining('中断'), findsOneWidget);
+    expect(find.textContaining('用户停止'), findsOneWidget);
+  });
+
+  testWidgets('任务项块：终态 + 快照后 boundary 置为进行中', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('plan_snapshot', 1, <String, Object?>{
+                'items': <Object?>[
+                  <String, Object?>{'planItemId': 'p1', 'status': 'done'},
+                  <String, Object?>{'planItemId': 'p2', 'status': 'pending'},
+                ],
+              }),
+              ev('plan_item_boundary', 2, <String, Object?>{
+                'planItemId': 'p2',
+                'title': '写测试',
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.textContaining('2 条过程记录'));
+    await tester.pump();
+    expect(find.text('任务项'), findsOneWidget);
+    expect(find.text('写测试'), findsOneWidget);
+    expect(find.text('完成'), findsOneWidget);
+    expect(find.text('进行中'), findsOneWidget);
+  });
+
+  testWidgets('工具行点开显示命令原文（run_command）', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'run_command',
+                'args': '{"command":"npm test"}',
+              }),
+              ev('tool_result', 2, <String, Object?>{
+                'toolCallId': 'c1',
+                'ok': true,
+                'summary': '通过',
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+    // 先展开过程时间线，再展开工具行
+    await tester.tap(find.textContaining('工具 1 次'));
+    await tester.pump();
+    await tester.tap(find.textContaining('run_command'));
+    await tester.pump();
+    expect(
+      find.byWidgetPredicate(
+        (Widget widget) => widget is SelectableText && widget.data == 'npm test',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('长文本参数只报字符数（write_file.content）', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'write_file',
+                'args': '{"path":"a.md","content":"abcdef"}',
+              }),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.textContaining('工具 1 次'));
+    await tester.pump();
+    await tester.tap(find.textContaining('[进行中]'));
+    await tester.pump();
+    expect(find.textContaining('6 字符'), findsOneWidget);
+    // 不把整段内容铺到屏幕上
+    expect(find.textContaining('abcdef'), findsNothing);
+  });
 }
