@@ -198,6 +198,8 @@ class _FilesPageState extends State<FilesPage> {
                     api: widget.api,
                     root: _roots.indexOf(name),
                     title: name,
+                    // 选择模式必须穿透工作区根层：漏传会让「点文件即选中」退化成只读预览
+                    onPick: widget.onPick,
                   ),
                 ),
               ),

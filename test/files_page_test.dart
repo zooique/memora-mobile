@@ -90,4 +90,28 @@ void main() {
     expect(find.textContaining('还没有连上 PC。'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
   });
+
+  testWidgets('选择模式穿透工作区根层：点文件回传 (root, path)，不进只读预览', (
+    WidgetTester tester,
+  ) async {
+    final List<String> picked = <String>[];
+    await tester.pumpWidget(
+      _wrap(
+        FilesPage(
+          api: _FakeFilesApi(),
+          onPick: (int root, String path) => picked.add('$root:$path'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 根层必须把选择模式继续传下去（漏传会让这里退化成只读预览）
+    await tester.tap(find.text('主工作区'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('README.md'));
+    await tester.pumpAndSettle();
+
+    expect(picked, <String>['0:README.md']);
+    expect(find.byType(MarkdownBody), findsNothing);
+  });
 }
