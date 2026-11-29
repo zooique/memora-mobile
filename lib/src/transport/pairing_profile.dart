@@ -33,6 +33,7 @@ final class PairingProfile {
     required this.clientCertPem,
     required this.clientKeyPem,
     required this.pairedAt,
+    this.extraEndpoints = const <PairingEndpoint>[],
   });
 
   /// 从 JSON 恢复；任何字段不合法都返回 null（坏档案按「没有档案」处理，不抛错拖死启动）。
@@ -47,12 +48,36 @@ final class PairingProfile {
     final Object? pairedAt = json['pairedAt'];
     if (host is! String || host.isEmpty) return null;
     if (port is! int || port <= 0 || port > 65535) return null;
-    if (serverCertDerBase64 is! String || serverCertDerBase64.isEmpty) return null;
+    if (serverCertDerBase64 is! String || serverCertDerBase64.isEmpty)
+      return null;
     if (phoneFp is! String || phoneFp.isEmpty) return null;
     if (deviceName is! String || deviceName.isEmpty) return null;
-    if (clientCertPem is! String || !clientCertPem.contains('-----BEGIN ')) return null;
-    if (clientKeyPem is! String || !clientKeyPem.contains('-----BEGIN ')) return null;
+    if (clientCertPem is! String || !clientCertPem.contains('-----BEGIN '))
+      return null;
+    if (clientKeyPem is! String || !clientKeyPem.contains('-----BEGIN '))
+      return null;
     if (pairedAt is! int) return null;
+    // 附加候选（旧档案没有该键 ⇒ 空列表，零迁移）；有键但形状坏 ⇒ 整份档案作废
+    final List<PairingEndpoint> extraEndpoints = <PairingEndpoint>[];
+    final Object? rawExtras = json['extraEndpoints'];
+    if (rawExtras != null) {
+      if (rawExtras is! List) return null;
+      for (final Object? item in rawExtras) {
+        if (item is! Map) return null;
+        final Object? extraHost = item['host'];
+        final Object? extraPort = item['port'];
+        if (extraHost is! String || extraHost.isEmpty) return null;
+        if (extraPort is! int || extraPort <= 0 || extraPort > 65535)
+          return null;
+        final PairingEndpoint endpoint = PairingEndpoint(
+          host: extraHost,
+          port: extraPort,
+        );
+        // 与主端点重复 / 自身重复：忽略（不算坏档案）
+        if (endpoint.host == host && endpoint.port == port) continue;
+        if (!extraEndpoints.contains(endpoint)) extraEndpoints.add(endpoint);
+      }
+    }
     return PairingProfile(
       host: host,
       port: port,
@@ -62,6 +87,7 @@ final class PairingProfile {
       clientCertPem: clientCertPem,
       clientKeyPem: clientKeyPem,
       pairedAt: pairedAt,
+      extraEndpoints: List<PairingEndpoint>.unmodifiable(extraEndpoints),
     );
   }
 
@@ -89,8 +115,46 @@ final class PairingProfile {
   /// 导入时刻（epoch ms；仅展示用）。
   final int pairedAt;
 
+  /// 附加候选端点（`hp` 落盘后的形态；旧档案 = 空列表）。
+  final List<PairingEndpoint> extraEndpoints;
+
+  /// 依次尝试的端点：首选在前，附加候选随后（顺序即「上次成功」的持久化结果）。
+  List<PairingEndpoint> get endpoints => <PairingEndpoint>[
+    PairingEndpoint(host: host, port: port),
+    ...extraEndpoints,
+  ];
+
   /// `host:port`（展示用）。
   String get endpoint => '$host:$port';
+
+  /// 把命中的端点提升为首选（其余端点顺延；材料原样不动）。
+  ///
+  /// 为什么用「重排 + 整份重写」而不是加 `lastGood` 字段：档案形状不变、
+  /// 不出现「首选端点」与「上次成功端点」两份真值；只有顺序变化时才需要落盘。
+  ///
+  /// @param host 命中的端点地址
+  /// @param port 命中的端点端口
+  PairingProfile promotedTo({required String host, required int port}) {
+    if (this.host == host && this.port == port) return this;
+    final List<PairingEndpoint> rest =
+        <PairingEndpoint>[
+          PairingEndpoint(host: this.host, port: this.port),
+          ...extraEndpoints,
+        ]..removeWhere(
+          (PairingEndpoint item) => item.host == host && item.port == port,
+        );
+    return PairingProfile(
+      host: host,
+      port: port,
+      serverCertDerBase64: serverCertDerBase64,
+      phoneFp: phoneFp,
+      deviceName: deviceName,
+      clientCertPem: clientCertPem,
+      clientKeyPem: clientKeyPem,
+      pairedAt: pairedAt,
+      extraEndpoints: List<PairingEndpoint>.unmodifiable(rest),
+    );
+  }
 
   /// 序列化为 JSON（与 [fromJson] 严格互逆）。
   Map<String, Object?> toJson() => <String, Object?>{
@@ -102,6 +166,14 @@ final class PairingProfile {
     'clientCertPem': clientCertPem,
     'clientKeyPem': clientKeyPem,
     'pairedAt': pairedAt,
+    'extraEndpoints': extraEndpoints
+        .map(
+          (PairingEndpoint item) => <String, Object?>{
+            'host': item.host,
+            'port': item.port,
+          },
+        )
+        .toList(growable: false),
   };
 }
 
@@ -111,7 +183,15 @@ abstract interface class PairingProfileStore {
   Future<PairingProfile?> load();
 
   /// 从连接串落盘一份新档案（覆盖旧档案）。
-  Future<PairingProfile> saveFromLink(PairingLink link, {required String deviceName});
+  Future<PairingProfile> saveFromLink(
+    PairingLink link, {
+    required String deviceName,
+  });
+
+  /// 覆盖写整份档案（仅用于「把命中端点提升为首选」这类顺序更新）。
+  ///
+  /// 材料字段必须由调用方原样转交（`promotedTo` 保证），不得在这里再造身份。
+  Future<void> save(PairingProfile profile);
 
   /// 删除档案（幂等）。
   Future<void> clear();
@@ -131,7 +211,8 @@ final class FilePairingProfileStore implements PairingProfileStore {
   static const String profileFileName = 'profile.json';
 
   /// 档案 JSON 的绝对路径。
-  String get _profilePath => '${directory.path}${Platform.pathSeparator}$profileFileName';
+  String get _profilePath =>
+      '${directory.path}${Platform.pathSeparator}$profileFileName';
 
   @override
   Future<PairingProfile?> load() async {
@@ -139,7 +220,8 @@ final class FilePairingProfileStore implements PairingProfileStore {
     try {
       if (!await file.exists()) return null;
       final Object? decoded = jsonDecode(await file.readAsString());
-      if (decoded is Map<String, Object?>) return PairingProfile.fromJson(decoded);
+      if (decoded is Map<String, Object?>)
+        return PairingProfile.fromJson(decoded);
     } on FormatException {
       // 坏 JSON 与「没有档案」同处理：让用户重新导入，而不是启动即崩
       return null;
@@ -151,8 +233,10 @@ final class FilePairingProfileStore implements PairingProfileStore {
   }
 
   @override
-  Future<PairingProfile> saveFromLink(PairingLink link, {required String deviceName}) async {
-    await directory.create(recursive: true);
+  Future<PairingProfile> saveFromLink(
+    PairingLink link, {
+    required String deviceName,
+  }) async {
     final PairingProfile profile = PairingProfile(
       host: link.host,
       port: link.port,
@@ -162,10 +246,19 @@ final class FilePairingProfileStore implements PairingProfileStore {
       clientCertPem: link.clientCertPem,
       clientKeyPem: link.clientKeyPem,
       pairedAt: DateTime.now().millisecondsSinceEpoch,
+      extraEndpoints: List<PairingEndpoint>.unmodifiable(link.extraEndpoints),
     );
     // 覆盖写整份档案：新身份与旧身份不能各存一半（半新半旧 = 指纹与私钥不匹配）
-    await File(_profilePath).writeAsString(jsonEncode(profile.toJson()), flush: true);
+    await save(profile);
     return profile;
+  }
+
+  @override
+  Future<void> save(PairingProfile profile) async {
+    await directory.create(recursive: true);
+    await File(
+      _profilePath,
+    ).writeAsString(jsonEncode(profile.toJson()), flush: true);
   }
 
   @override
@@ -202,7 +295,8 @@ Directory? resolveDefaultProfileDirectory() {
   if (Platform.isLinux) {
     final String? config = Platform.environment['XDG_CONFIG_HOME'];
     final String? home = Platform.environment['HOME'];
-    if (config != null && config.isNotEmpty) return Directory('$config${separator}memora-mobile');
+    if (config != null && config.isNotEmpty)
+      return Directory('$config${separator}memora-mobile');
     if (home == null || home.isEmpty) return null;
     return Directory('$home${separator}.config${separator}memora-mobile');
   }

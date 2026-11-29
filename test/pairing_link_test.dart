@@ -37,6 +37,41 @@ void main() {
       expect(link.clientKeyPem, input['clientKeyPem']);
       expect(link.clientCertPem, input['clientCertPem']);
       expect(link.clientFingerprint, input['clientFingerprint']);
+      // 附加候选（hp）：与主仓镜像逐项一致，且主端点排在最前
+      final List<Map<String, Object?>> expectedExtras =
+          (input['extraEndpoints']! as List<Object?>)
+              .cast<Map<String, Object?>>();
+      expect(link.extraEndpoints.length, expectedExtras.length);
+      for (int i = 0; i < expectedExtras.length; i++) {
+        expect(link.extraEndpoints[i].host, expectedExtras[i]['host']);
+        expect(link.extraEndpoints[i].port, expectedExtras[i]['port']);
+      }
+      expect(link.endpoints.first.host, link.host);
+      expect(link.endpoints.first.port, link.port);
+    });
+
+    test('hp 附加候选：去重（含与主端点重复）、坏项整条拒绝', () {
+      final String base = fixtureLink();
+      final PairingLink link = PairingLink.parse(
+        '$base&hp=${Uri.encodeQueryComponent('10.0.0.5:41234,10.0.0.5:41234,h:1,home.example.com:5890')}',
+      );
+      // 自身重复被去掉、与主端点重复（h:1）被去掉
+      expect(
+        link.extraEndpoints.map((PairingEndpoint e) => e.text).toList(),
+        <String>['10.0.0.5:41234', 'home.example.com:5890'],
+      );
+      expect(
+        () => PairingLink.parse(
+          '$base&hp=${Uri.encodeQueryComponent('no-port')}',
+        ),
+        throwsFormatException,
+      );
+      expect(
+        () => PairingLink.parse(
+          '$base&hp=${Uri.encodeQueryComponent('10.0.0.5:0')}',
+        ),
+        throwsFormatException,
+      );
     });
 
     test('非法输入一律拒绝（fail-closed，不猜默认值）', () {
@@ -62,8 +97,7 @@ void main() {
         throwsFormatException,
       );
       expect(
-        () =>
-            PairingLink.parse('memora-pair://v2?h=1&p=1&pin=AA&c=1&e=abc'),
+        () => PairingLink.parse('memora-pair://v2?h=1&p=1&pin=AA&c=1&e=abc'),
         throwsFormatException,
       );
       // 缺客户端身份三件套中的任意一件都必须拒绝
@@ -75,10 +109,7 @@ void main() {
 
     test('过期判定：带过去时刻 → true；不带有效期 → 不判过期', () {
       final String base = fixtureLink();
-      expect(
-        PairingLink.parse('$base&e=0').isExpired,
-        isTrue,
-      );
+      expect(PairingLink.parse('$base&e=0').isExpired, isTrue);
       expect(PairingLink.parse(base).isExpired, isFalse);
     });
   });
@@ -86,8 +117,20 @@ void main() {
 
 /// 一条最小合法 v2 连接串（字段值只用 ASCII，避免手写样本与 fixture 混淆）。
 String fixtureLink() {
-  final String key = base64Url.encode(utf8.encode('-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n')).replaceAll('=', '');
-  final String cert = base64Url.encode(utf8.encode('-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n')).replaceAll('=', '');
+  final String key = base64Url
+      .encode(
+        utf8.encode(
+          '-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----\n',
+        ),
+      )
+      .replaceAll('=', '');
+  final String cert = base64Url
+      .encode(
+        utf8.encode(
+          '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n',
+        ),
+      )
+      .replaceAll('=', '');
   final String fp = 'A' * 64;
   return 'memora-pair://v2?h=h&p=1&pin=AA&c=123&ck=$key&cc=$cert&cfp=$fp';
 }

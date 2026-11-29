@@ -135,7 +135,8 @@ abstract interface class FilesApi {
 }
 
 /// 连接控制器（一个 App 实例一份）。
-final class BridgeConnectionController extends ChangeNotifier implements FilesApi {
+final class BridgeConnectionController extends ChangeNotifier
+    implements FilesApi {
   /// 构造。
   ///
   /// @param store 档案存储；null = 本平台没有可靠私有目录（本次连接不会保存）
@@ -595,41 +596,121 @@ final class BridgeConnectionController extends ChangeNotifier implements FilesAp
     super.dispose();
   }
 
+  /// 单端点连接时限（TCP/TLS 建连 + hello 应答各自受它约束）。
+  ///
+  /// 多端点回退只对「本机不可达」有意义；一个不通的地址不该把换地址拖成几十秒。
+  static const Duration _endpointConnectTimeout = Duration(seconds: 3);
+
+  /// 多端点总预算：超过即停止尝试，避免所有地址都半死不活时无限等待。
+  static const Duration _endpointTotalBudget = Duration(seconds: 12);
+
   /// 用当前档案建连（口令只在首次导入时非空）。
+  ///
+  /// 端点顺序 = 档案首选 → 附加候选（`hp` 落盘后的顺序）。命中端点会被提升为首选并
+  /// 落盘（仅顺序变化时写），下次启动先试它。
+  ///
+  /// 失败分类（不合并成一句「连接失败」）：
+  ///   - 宿主有语义应答（`BridgeErrorException`）/ 证书身份不符（TLS 握手）：立即中止，
+  ///     **不换端点重试**——换了地址也是同一身份同一决定，重试只会掩盖问题；
+  ///   - 网络不可达 / 超时：继续下一个端点，全部失败后回报「试过哪些地址」。
   Future<void> _connectSaved({required String? passcode}) async {
     final PairingProfile? saved = profile;
     if (saved == null) return;
     await _closeClient();
-    final BridgeClient client = BridgeClient(
-      host: saved.host,
-      port: saved.port,
-      pinned: PinnedTlsClient(
-        expectedServerCertificateDerBase64: saved.serverCertDerBase64,
-        clientCertificatePem: saved.clientCertPem,
-        clientKeyPem: saved.clientKeyPem,
-      ),
-      deviceId: saved.deviceName,
-      phoneFp: saved.phoneFp,
-      passcode: passcode,
-    );
-    try {
-      final HelloOkFrame hello = await client.open();
-      // 能力声明随连接生效：旧宿主没有 role_list 就不发（发出去是断线，不是降级）
-      _caps = hello.caps.toSet();
-      final SessionListOkFrame list = await client.requestSessionList();
-      _applySessionList(list);
-      _client = client;
-      status = BridgeConnectionStatus.connected;
-      error = null;
-      // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）
-      await _frameSub?.cancel();
-      _frameSub = client.frames.listen(_onFrame);
-    } on Object catch (connectError) {
-      await client.close();
-      status = BridgeConnectionStatus.failed;
-      error = describeError(connectError);
+    final Stopwatch budget = Stopwatch()..start();
+    final List<String> attempted = <String>[];
+    Object? lastError;
+    for (final PairingEndpoint candidate in saved.endpoints) {
+      if (budget.elapsed >= _endpointTotalBudget) break;
+      attempted.add(candidate.text);
+      final BridgeClient client = BridgeClient(
+        host: candidate.host,
+        port: candidate.port,
+        pinned: PinnedTlsClient(
+          expectedServerCertificateDerBase64: saved.serverCertDerBase64,
+          clientCertificatePem: saved.clientCertPem,
+          clientKeyPem: saved.clientKeyPem,
+        ),
+        deviceId: saved.deviceName,
+        phoneFp: saved.phoneFp,
+        passcode: passcode,
+      );
+      try {
+        final HelloOkFrame hello = await client.open(
+          connectTimeout: _endpointConnectTimeout,
+        );
+        // 能力声明随连接生效：旧宿主没有 role_list 就不发（发出去是断线，不是降级）
+        _caps = hello.caps.toSet();
+        final SessionListOkFrame list = await client.requestSessionList();
+        _applySessionList(list);
+        _client = client;
+        status = BridgeConnectionStatus.connected;
+        error = null;
+        // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）
+        await _frameSub?.cancel();
+        _frameSub = client.frames.listen(_onFrame);
+        await _promoteEndpoint(saved, candidate);
+        _notify();
+        return;
+      } on Object catch (connectError) {
+        await client.close();
+        if (_abortsEndpointFallback(connectError)) {
+          status = BridgeConnectionStatus.failed;
+          error = describeError(connectError);
+          _notify();
+          return;
+        }
+        lastError = connectError;
+      }
     }
+    status = BridgeConnectionStatus.failed;
+    error = _describeAllEndpointsFailed(attempted, lastError);
     _notify();
+  }
+
+  /// 命中端点是否应当「立即中止回退」。
+  ///
+  /// 证书身份不符（pin 不变但握手失败）绝不换端点重试：换地址若成功了，
+  /// 等于用回退掩盖「这个地址后面不是同一台 PC」——安全不变量优先于连通率。
+  bool _abortsEndpointFallback(Object error) {
+    return error is BridgeErrorException ||
+        error is TlsException ||
+        error is HandshakeException ||
+        error is StateError;
+  }
+
+  /// 把命中的端点提升为首选并落盘（顺序未变则不写）。
+  ///
+  /// 写盘失败不回滚已建立的连接：只是下次少了「先试上次成功地址」的优化。
+  Future<void> _promoteEndpoint(
+    PairingProfile saved,
+    PairingEndpoint candidate,
+  ) async {
+    final PairingProfile promoted = saved.promotedTo(
+      host: candidate.host,
+      port: candidate.port,
+    );
+    if (identical(promoted, saved)) return;
+    profile = promoted;
+    final PairingProfileStore? profileStore = store;
+    if (profileStore == null) return;
+    try {
+      await profileStore.save(promoted);
+    } on Object {
+      // 失败静默：档案顺序只是优化项，不影响本次连接与身份材料
+    }
+  }
+
+  /// 全部端点失败时的上屏文案（列出已尝试地址，便于用户判断该改哪一端）。
+  String _describeAllEndpointsFailed(
+    List<String> attempted,
+    Object? lastError,
+  ) {
+    final String base = lastError == null
+        ? '连接失败：没有可用的 PC 地址。'
+        : describeError(lastError);
+    if (attempted.length <= 1) return base;
+    return '$base（已尝试 ${attempted.join('、')}）';
   }
 
   /// 把会话列表应答落进 [sessions]（只剔除助手会话；留存档保留给主页分档）。
@@ -798,13 +879,13 @@ final class BridgeConnectionController extends ChangeNotifier implements FilesAp
     if (error is BridgeErrorException)
       return _describeCode(error.code, error.message);
     if (error is TimeoutException) {
-      return '连接超时：请确认手机与 PC 在同一局域网，且 PC 上的 memora 远程桥（lan 档）正在运行。';
+      return '连接超时：请确认手机能访问该地址（同一局域网，或公网地址 / 端口映射正确），且 PC 上的远程桥正在运行。';
     }
     if (error is SocketException) {
       return '连不上 ${profile?.endpoint ?? 'PC'}：请确认地址 / 端口 / 防火墙，或重新导入连接串。';
     }
-    if (error is TlsException) {
-      return '证书校验失败：PC 证书已变化；若 PC 换过身份，请重新生成连接串。';
+    if (error is TlsException || error is HandshakeException) {
+      return '证书校验失败：PC 身份已变化（换地址也不能绕过）。请让 PC 重新生成配对连接串后再导入。';
     }
     return '连接失败：$error';
   }
@@ -813,7 +894,7 @@ final class BridgeConnectionController extends ChangeNotifier implements FilesAp
   String _describeCode(String code, String? message) {
     switch (code) {
       case 'bad_passcode':
-        return '配对口令无效或已过期。请在 PC 设置页重新生成配对连接串后再导入。';
+        return '配对码无效或已过期（仅首次配对需要）。请在 PC 设置页重新生成配对连接串后再导入。';
       case 'forbidden':
         return '这台设备没有这个权限（PC 上可改为「可发送」）。';
       case 'busy':

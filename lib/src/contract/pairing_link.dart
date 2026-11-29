@@ -12,10 +12,39 @@
 ///   - `ck`：客户端私钥 PEM（base64url）——手机写入应用私有目录后交给 `SecurityContext`；
 ///   - `cc`：客户端证书 PEM（base64url）；
 ///   - `cfp`：客户端证书 DER 的 SHA-256（全大写 hex）——原样作为 `hello.phoneFp`。
+///   - `hp`（可选，v2 追加）：附加候选端点（`host:port`，逗号分隔；不含主端点）。
 /// 这三样让手机在首次人工批准后**永久复用同一身份**，不必每次重输口令。
 library;
 
 import 'dart:convert';
+
+/// 一个可拨端点（主端点之外的附加候选）。
+///
+/// 为什么不是「另一个 PC」：所有端点共用同一条连接串里的服务端证书 DER（`pin`），
+/// 换端点只是换门牌号，身份判据不变。解析层只负责形状，不做任何「尝试」决策。
+final class PairingEndpoint {
+  /// 构造。
+  const PairingEndpoint({required this.host, required this.port});
+
+  /// IPv4 / 主机名。
+  final String host;
+
+  /// 该端点端口。
+  final int port;
+
+  /// `host:port`（展示 / 日志用；不含敏感字段）。
+  String get text => '$host:$port';
+
+  @override
+  bool operator ==(Object other) =>
+      other is PairingEndpoint && other.host == host && other.port == port;
+
+  @override
+  int get hashCode => Object.hash(host, port);
+
+  @override
+  String toString() => text;
+}
 
 /// 一条已解析的配对连接串。
 final class PairingLink {
@@ -30,6 +59,7 @@ final class PairingLink {
     required this.clientCertPem,
     required this.clientFingerprint,
     this.expiresAt,
+    this.extraEndpoints = const <PairingEndpoint>[],
   });
 
   /// 连接串 scheme（版本写在 host 段，完整前缀即 `memora-pair://v2`）。
@@ -65,6 +95,18 @@ final class PairingLink {
   /// 过期时刻（UTC；连接串未带有效期时为 null）。
   final DateTime? expiresAt;
 
+  /// 附加候选端点（`hp`，可空）：主端点之外的同一台 PC 地址。
+  ///
+  /// 只用于「主端点连不上时按序回退」；顺序即 PC 给的顺序（通常是对外地址在前、
+  /// 局域网在后，或反之）。身份判据仍只有 `pin`，换端点不等于换 PC。
+  final List<PairingEndpoint> extraEndpoints;
+
+  /// 依次尝试的端点列表：主端点在前，附加候选随后。
+  List<PairingEndpoint> get endpoints => <PairingEndpoint>[
+    PairingEndpoint(host: host, port: port),
+    ...extraEndpoints,
+  ];
+
   /// 是否已过期（无有效期信息按未过期处理，最终由宿主口令校验兜底）。
   bool get isExpired {
     final DateTime? expiry = expiresAt;
@@ -80,7 +122,9 @@ final class PairingLink {
       throw const FormatException('配对连接串不是合法 URI');
     }
     if (uri.scheme != scheme || uri.host != version) {
-      throw FormatException('配对连接串版本不支持：期望 $scheme://$version（旧版连接串请让 PC 重新生成）');
+      throw FormatException(
+        '配对连接串版本不支持：期望 $scheme://$version（旧版连接串请让 PC 重新生成）',
+      );
     }
 
     /// 取必填查询参数（空串视同缺失）。
@@ -92,10 +136,16 @@ final class PairingLink {
       return value;
     }
 
+    final String host = require('h');
     final int? port = int.tryParse(require('p'));
     if (port == null || port <= 0 || port > 65535) {
       throw FormatException('配对连接串端口非法：${uri.queryParameters['p']}');
     }
+    // 附加候选（可选）：形状坏 → 整条串拒绝（fail-closed），不静默丢弃某一项
+    final List<PairingEndpoint> extraEndpoints = _parseExtraEndpoints(
+      uri.queryParameters['hp'],
+      primary: PairingEndpoint(host: host, port: port),
+    );
 
     final String? rawExpiry = uri.queryParameters['e'];
     final int? expiryMs = rawExpiry == null ? null : int.tryParse(rawExpiry);
@@ -106,7 +156,8 @@ final class PairingLink {
     final String clientKeyPem = _base64UrlToText(require('ck'), 'ck');
     final String clientCertPem = _base64UrlToText(require('cc'), 'cc');
     // PEM 必须带标签：解错编码（例如把 base64url 当明文）时尽早暴露，而不是留给 TLS 握手
-    if (!clientKeyPem.contains('-----BEGIN ') || !clientCertPem.contains('-----BEGIN ')) {
+    if (!clientKeyPem.contains('-----BEGIN ') ||
+        !clientCertPem.contains('-----BEGIN ')) {
       throw const FormatException('配对连接串的客户端证书材料不是 PEM');
     }
     final String clientFingerprint = require('cfp').toUpperCase();
@@ -115,7 +166,7 @@ final class PairingLink {
     }
 
     return PairingLink(
-      host: require('h'),
+      host: host,
       port: port,
       serverCertDerBase64: _base64UrlToBase64(require('pin')),
       passcode: require('c'),
@@ -126,8 +177,47 @@ final class PairingLink {
       expiresAt: expiryMs == null
           ? null
           : DateTime.fromMillisecondsSinceEpoch(expiryMs, isUtc: true),
+      extraEndpoints: extraEndpoints,
     );
   }
+}
+
+/// 解析 `hp`（逗号分隔 `host:port`）并去掉与主端点重复 / 自身重复的项。
+///
+/// 为什么坏项直接抛：附加候选是「省一次手动改档案」的便利，不是必需字段；
+/// 若静默丢弃坏项，用户会以为「明明配了备用地址却没回退」，排查成本更高。
+///
+/// @param raw     查询参数原文（null / 空串 = 没有附加候选）
+/// @param primary 主端点（用于去重）
+List<PairingEndpoint> _parseExtraEndpoints(
+  String? raw, {
+  required PairingEndpoint primary,
+}) {
+  if (raw == null || raw.trim().isEmpty) return const <PairingEndpoint>[];
+  final List<PairingEndpoint> out = <PairingEndpoint>[];
+  for (final String item in raw.split(',')) {
+    final String text = item.trim();
+    if (text.isEmpty) {
+      throw const FormatException('配对连接串的附加端点为空项');
+    }
+    // 只接受 `host:port`；IPv6 字面量（`[::1]:port`）不在契约内，按非法处理
+    final int colon = text.lastIndexOf(':');
+    if (colon <= 0 || colon == text.length - 1) {
+      throw FormatException('配对连接串的附加端点格式非法：$text');
+    }
+    final String host = text.substring(0, colon);
+    final int? port = int.tryParse(text.substring(colon + 1));
+    if (host.isEmpty || host.contains('/') || host.contains('[')) {
+      throw FormatException('配对连接串的附加端点地址非法：$text');
+    }
+    if (port == null || port <= 0 || port > 65535) {
+      throw FormatException('配对连接串的附加端点端口非法：$text');
+    }
+    final PairingEndpoint endpoint = PairingEndpoint(host: host, port: port);
+    if (endpoint == primary || out.contains(endpoint)) continue;
+    out.add(endpoint);
+  }
+  return List<PairingEndpoint>.unmodifiable(out);
 }
 
 /// base64url（无 padding）→ 标准 base64（补齐 padding）。

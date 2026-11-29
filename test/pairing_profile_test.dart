@@ -18,8 +18,12 @@ void main() {
   String buildLink() {
     String enc(String text) =>
         base64Url.encode(utf8.encode(text)).replaceAll('=', '');
-    final String key = enc('-----BEGIN PRIVATE KEY-----\nAAECAwQ=\n-----END PRIVATE KEY-----\n');
-    final String cert = enc('-----BEGIN CERTIFICATE-----\nBQYHCAk=\n-----END CERTIFICATE-----\n');
+    final String key = enc(
+      '-----BEGIN PRIVATE KEY-----\nAAECAwQ=\n-----END PRIVATE KEY-----\n',
+    );
+    final String cert = enc(
+      '-----BEGIN CERTIFICATE-----\nBQYHCAk=\n-----END CERTIFICATE-----\n',
+    );
     return 'memora-pair://v2?h=192.168.1.9&p=41234&pin=-_--7wECAwQ&c=123456'
         '&fp=ABCD-1234&ck=$key&cc=$cert&cfp=${'A' * 64}';
   }
@@ -39,7 +43,10 @@ void main() {
 
     test('saveFromLink → load 往返无损', () async {
       final PairingLink link = PairingLink.parse(buildLink());
-      final PairingProfile saved = await store.saveFromLink(link, deviceName: '测试机');
+      final PairingProfile saved = await store.saveFromLink(
+        link,
+        deviceName: '测试机',
+      );
 
       expect(saved.endpoint, '192.168.1.9:41234');
       expect(saved.phoneFp, link.clientFingerprint);
@@ -55,13 +62,17 @@ void main() {
     });
 
     test('坏 JSON 与没有档案同处理（null，不抛错）', () async {
-      await File('${directory.path}${Platform.pathSeparator}profile.json')
-          .writeAsString('{not-json');
+      await File(
+        '${directory.path}${Platform.pathSeparator}profile.json',
+      ).writeAsString('{not-json');
       expect(await store.load(), isNull);
     });
 
     test('clear 幂等：重复调用不抛，清空后 load 为 null', () async {
-      await store.saveFromLink(PairingLink.parse(buildLink()), deviceName: '测试机');
+      await store.saveFromLink(
+        PairingLink.parse(buildLink()),
+        deviceName: '测试机',
+      );
       await store.clear();
       await store.clear();
       expect(await store.load(), isNull);
@@ -69,11 +80,98 @@ void main() {
 
     test('档案缺私钥字段 = 不可用（fail-closed，不猜默认值）', () async {
       final PairingLink link = PairingLink.parse(buildLink());
-      final PairingProfile full = await store.saveFromLink(link, deviceName: '测试机');
+      final PairingProfile full = await store.saveFromLink(
+        link,
+        deviceName: '测试机',
+      );
       final Map<String, Object?> json = full.toJson()..remove('clientKeyPem');
-      await File('${directory.path}${Platform.pathSeparator}profile.json')
-          .writeAsString(jsonEncode(json));
+      await File(
+        '${directory.path}${Platform.pathSeparator}profile.json',
+      ).writeAsString(jsonEncode(json));
       expect(await store.load(), isNull);
+    });
+
+    test('附加候选端点往返无损；旧档案（无该键）按空列表兼容', () async {
+      final String base = buildLink();
+      final PairingLink link = PairingLink.parse(
+        '$base&hp=${Uri.encodeQueryComponent('10.0.0.5:41234,home.example.com:5890')}',
+      );
+      final PairingProfile saved = await store.saveFromLink(
+        link,
+        deviceName: '测试机',
+      );
+      expect(
+        saved.endpoints.map((PairingEndpoint e) => e.text).toList(),
+        <String>[
+          '192.168.1.9:41234',
+          '10.0.0.5:41234',
+          'home.example.com:5890',
+        ],
+      );
+
+      final PairingProfile? loaded = await store.load();
+      expect(loaded, isNotNull);
+      expect(
+        loaded!.endpoints.map((PairingEndpoint e) => e.text).toList(),
+        <String>[
+          '192.168.1.9:41234',
+          '10.0.0.5:41234',
+          'home.example.com:5890',
+        ],
+      );
+
+      // 旧档案：把 extraEndpoints 键删掉后仍能加载（零迁移）
+      final Map<String, Object?> legacy = loaded.toJson()
+        ..remove('extraEndpoints');
+      await File(
+        '${directory.path}${Platform.pathSeparator}profile.json',
+      ).writeAsString(jsonEncode(legacy));
+      final PairingProfile? migrated = await store.load();
+      expect(migrated, isNotNull);
+      expect(migrated!.extraEndpoints, isEmpty);
+      expect(migrated.endpoint, '192.168.1.9:41234');
+    });
+
+    test('命中端点提升为首选：重排其余端点并落盘（材料不变）', () async {
+      final PairingLink link = PairingLink.parse(
+        '${buildLink()}&hp=${Uri.encodeQueryComponent('10.0.0.5:41234,home.example.com:5890')}',
+      );
+      final PairingProfile saved = await store.saveFromLink(
+        link,
+        deviceName: '测试机',
+      );
+      final PairingProfile promoted = saved.promotedTo(
+        host: '10.0.0.5',
+        port: 41234,
+      );
+      expect(promoted.endpoint, '10.0.0.5:41234');
+      expect(
+        promoted.endpoints.map((PairingEndpoint e) => e.text).toList(),
+        <String>[
+          '10.0.0.5:41234',
+          '192.168.1.9:41234',
+          'home.example.com:5890',
+        ],
+      );
+      // 材料原样：换首选不等于换身份
+      expect(promoted.serverCertDerBase64, saved.serverCertDerBase64);
+      expect(promoted.clientKeyPem, saved.clientKeyPem);
+      expect(promoted.phoneFp, saved.phoneFp);
+
+      await store.save(promoted);
+      final PairingProfile? reloaded = await store.load();
+      expect(reloaded!.endpoint, '10.0.0.5:41234');
+    });
+
+    test('已是首选时提升为空操作（不产生无谓写盘）', () async {
+      final PairingProfile saved = await store.saveFromLink(
+        PairingLink.parse(buildLink()),
+        deviceName: '测试机',
+      );
+      expect(
+        identical(saved.promotedTo(host: saved.host, port: saved.port), saved),
+        isTrue,
+      );
     });
   });
 

@@ -101,8 +101,10 @@ final class BridgeClient {
   /// 构造期参数校验（两档共用；回环档也要求地址/端口/设备名非空）。
   void _validate() {
     if (host.isEmpty) throw ArgumentError.value(host, 'host', '不能为空');
-    if (port <= 0 || port > 65535) throw ArgumentError.value(port, 'port', '必须在 1..65535');
-    if (deviceId.isEmpty) throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
+    if (port <= 0 || port > 65535)
+      throw ArgumentError.value(port, 'port', '必须在 1..65535');
+    if (deviceId.isEmpty)
+      throw ArgumentError.value(deviceId, 'deviceId', '不能为空');
     if (phoneFp.isEmpty) throw ArgumentError.value(phoneFp, 'phoneFp', '不能为空');
   }
 
@@ -123,7 +125,8 @@ final class BridgeClient {
   StreamSubscription<dynamic>? _subscription;
 
   /// 下行帧广播控制器。
-  final StreamController<WireFrame> _frames = StreamController<WireFrame>.broadcast();
+  final StreamController<WireFrame> _frames =
+      StreamController<WireFrame>.broadcast();
 
   /// 握手应答缓存。
   HelloOkFrame? _helloOk;
@@ -133,19 +136,28 @@ final class BridgeClient {
 
   /// 建立连接并完成 hello 握手。
   ///
+  /// @param connectTimeout 单个端点的时限（TCP/TLS 建连与 hello 应答各自受它约束）；
+  ///   null = 沿用既有默认（连接 10s / 帧 15s），不改变旧调用方行为。
+  ///   多端点回退必须传它：否则一个路由不通的端点会把「换地址」拖成几十秒。
   /// @returns 宿主 `hello_ok` 帧
   /// @throws BridgeErrorException 宿主以 `err` 拒绝握手
   /// @throws TimeoutException 宿主在超时内未应答
-  Future<HelloOkFrame> open() async {
+  Future<HelloOkFrame> open({Duration? connectTimeout}) async {
     if (_closed) throw StateError('BridgeClient 已关闭');
     if (_socket != null) throw StateError('BridgeClient 已连接');
     // 两档的差别只在这一处：LAN/直连走 wss + 证书固定，回环档走明文 ws（仅本机）
     HttpClient? client;
     final PinnedTlsClient? pin = pinned;
     if (pin == null) {
-      client = null;
+      // 回环档原本不建 HttpClient；给了时限才建一个，让明文连接也有上限
+      client = connectTimeout == null
+          ? null
+          : (HttpClient()..connectionTimeout = connectTimeout);
+      _httpClient = client;
     } else {
       client = pin.createHttpClient();
+      // 固定证书的 HttpClient 默认 10s；回退场景按调用方给的单端点时限收紧
+      if (connectTimeout != null) client.connectionTimeout = connectTimeout;
       _httpClient = client;
     }
     final WebSocket socket = await WebSocket.connect(
@@ -171,15 +183,24 @@ final class BridgeClient {
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) => frame is HelloOkFrame || frame is ErrFrame,
     );
-    _send(buildHelloFrame(
-      deviceId: deviceId,
-      nonce: 'nonce-${DateTime.now().microsecondsSinceEpoch}',
-      phoneFp: phoneFp,
-      passcode: passcode,
-    ).toWireJson());
-    final WireFrame result = await reply;
+    _send(
+      buildHelloFrame(
+        deviceId: deviceId,
+        nonce: 'nonce-${DateTime.now().microsecondsSinceEpoch}',
+        phoneFp: phoneFp,
+        passcode: passcode,
+      ).toWireJson(),
+    );
+    // 「连上了但不是本宿主」也要及时止损：hello 应答同样受单端点时限约束
+    final WireFrame result = connectTimeout == null
+        ? await reply
+        : await reply.timeout(connectTimeout);
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'handshake', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'handshake',
+        code: result.code,
+        message: result.msg,
+      );
     }
     _helloOk = result as HelloOkFrame;
     return _helloOk!;
@@ -196,7 +217,11 @@ final class BridgeClient {
     _send(buildSessionListFrame(rid: rid).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as SessionListOkFrame;
   }
@@ -207,17 +232,26 @@ final class BridgeClient {
   /// **不**在手机侧生成 id、也不从会话列表差分反推（身份归上游）。
   ///
   /// @throws BridgeErrorException 宿主拒绝（如设备档位只读 / 建会话失败，码 `forbidden`）
-  Future<SessionCreatedFrame> createSession({String? title, String? role}) async {
+  Future<SessionCreatedFrame> createSession({
+    String? title,
+    String? role,
+  }) async {
     final String rid = _nextRid();
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) =>
           (frame is SessionCreatedFrame && frame.rid == rid) ||
           (frame is ErrFrame && frame.rid == rid),
     );
-    _send(buildSessionCreateFrame(rid: rid, title: title, role: role).toWireJson());
+    _send(
+      buildSessionCreateFrame(rid: rid, title: title, role: role).toWireJson(),
+    );
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as SessionCreatedFrame;
   }
@@ -236,7 +270,11 @@ final class BridgeClient {
     _send(buildRoleListFrame(rid: rid).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as RoleListOkFrame;
   }
@@ -256,7 +294,11 @@ final class BridgeClient {
     _send(buildFsListFrame(rid: rid).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as FsRootsFrame;
   }
@@ -264,7 +306,10 @@ final class BridgeClient {
   /// 列某根下某相对路径的目录项（`path` 空串 = 根目录）。
   ///
   /// @throws BridgeErrorException 宿主拒绝（路径非法 / 不存在 / 档位不足）
-  Future<FsDirFrame> requestFsList({required int root, required String path}) async {
+  Future<FsDirFrame> requestFsList({
+    required int root,
+    required String path,
+  }) async {
     final String rid = _nextRid();
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) =>
@@ -274,7 +319,11 @@ final class BridgeClient {
     _send(buildFsListFrame(rid: rid, root: root, path: path).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as FsDirFrame;
   }
@@ -282,7 +331,10 @@ final class BridgeClient {
   /// 读文本文件内容。
   ///
   /// @throws BridgeErrorException 宿主拒绝（二进制 / 不存在 / 无权限 / 档位不足）
-  Future<FsFileFrame> requestFsRead({required int root, required String path}) async {
+  Future<FsFileFrame> requestFsRead({
+    required int root,
+    required String path,
+  }) async {
     final String rid = _nextRid();
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) =>
@@ -292,7 +344,11 @@ final class BridgeClient {
     _send(buildFsReadFrame(rid: rid, root: root, path: path).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as FsFileFrame;
   }
@@ -311,7 +367,11 @@ final class BridgeClient {
     _send(buildSubFrame(sid: sid).toWireJson());
     final WireFrame result = await reply;
     if (result is ErrFrame) {
-      throw BridgeErrorException(phase: 'request', code: result.code, message: result.msg);
+      throw BridgeErrorException(
+        phase: 'request',
+        code: result.code,
+        message: result.msg,
+      );
     }
     return result as SnapshotFrame;
   }
@@ -343,7 +403,8 @@ final class BridgeClient {
   int _ridSeq = 0;
 
   /// 生成下一个请求 id。
-  String _nextRid() => 'mb-${DateTime.now().microsecondsSinceEpoch}-${_ridSeq++}';
+  String _nextRid() =>
+      'mb-${DateTime.now().microsecondsSinceEpoch}-${_ridSeq++}';
 
   /// 发送一帧文本；未连接即抛（避免「发出去没人收」的静默失败）。
   void _send(String jsonText) {
@@ -375,10 +436,12 @@ final class BridgeClient {
         completer.completeError(TimeoutException('等待宿主帧超时（$_frameTimeout）'));
       }
     });
-    unawaited(completer.future.whenComplete(() {
-      timer?.cancel();
-      unawaited(subscription.cancel());
-    }));
+    unawaited(
+      completer.future.whenComplete(() {
+        timer?.cancel();
+        unawaited(subscription.cancel());
+      }),
+    );
     return completer.future;
   }
 
