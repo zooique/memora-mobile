@@ -25,6 +25,8 @@ dependencies:
   # 注意：其 styleSheet.fromTheme 收 SDK flutter/material 的 ThemeData，与本仓 material_ui
   # 同名类型不同源，故调用方不传 styleSheet、走包默认主题（不造第二份样式真源）。
   flutter_markdown_plus: ^1.0.12
+  image: 4.3.0
+  image_picker: ^1.2.4
   material_ui: ^1.1.0
   # 2026-11-28 口径显式放宽（仅此一项）：Android / iOS 没有可用的环境变量来定位
   # 应用私有目录，必须走平台通道。选官方插件而非手写 MethodChannel——

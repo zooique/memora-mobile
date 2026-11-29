@@ -30,6 +30,7 @@ class FilesPage extends StatefulWidget {
     this.root,
     this.path = '',
     this.title,
+    this.onPick,
   });
 
   /// 文件能力面。
@@ -43,6 +44,12 @@ class FilesPage extends StatefulWidget {
 
   /// 页面标题（缺省推导）。
   final String? title;
+
+  /// 选择模式：提供时点文件回传 `(root, 相对路径)` 并退出，不进只读预览。
+  ///
+  /// 注入回执而非在这里拼提示词：文件页只负责「选中了哪个工作区文件」这一个事实，
+  /// 注入形态（文本引用 / 后续结构化 ref）归调用方，避免两处各写一份注入公式。
+  final void Function(int root, String path)? onPick;
 
   @override
   State<FilesPage> createState() => _FilesPageState();
@@ -83,7 +90,10 @@ class _FilesPageState extends State<FilesPage> {
         final List<String> roots = await widget.api.loadFsRoots();
         _roots = roots;
       } else {
-        final FsDirFrame dir = await widget.api.loadFsDir(root: root, path: widget.path);
+        final FsDirFrame dir = await widget.api.loadFsDir(
+          root: root,
+          path: widget.path,
+        );
         _entries = dir.entries;
         _truncated = dir.truncated;
       }
@@ -94,7 +104,8 @@ class _FilesPageState extends State<FilesPage> {
   }
 
   /// 相对路径拼接（唯一拼接点：根层级为空时不加前导 `/`）。
-  String _childPath(String name) => widget.path.isEmpty ? name : '${widget.path}/$name';
+  String _childPath(String name) =>
+      widget.path.isEmpty ? name : '${widget.path}/$name';
 
   /// 页面标题：显式传入 > 当前目录名 > 根层级固定文案。
   String get _title {
@@ -113,6 +124,7 @@ class _FilesPageState extends State<FilesPage> {
           root: widget.root,
           path: _childPath(name),
           title: name,
+          onPick: widget.onPick,
         ),
       ),
     );
@@ -122,13 +134,17 @@ class _FilesPageState extends State<FilesPage> {
   void _openFile(String name) {
     final int? root = widget.root;
     if (root == null) return;
+    final String path = _childPath(name);
+    final void Function(int root, String path)? onPick = widget.onPick;
+    if (onPick != null) {
+      Navigator.of(context).pop();
+      onPick(root, path);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (BuildContext context) => FileViewPage(
-          api: widget.api,
-          root: root,
-          path: _childPath(name),
-        ),
+        builder: (BuildContext context) =>
+            FileViewPage(api: widget.api, root: root, path: path),
       ),
     );
   }
@@ -137,10 +153,7 @@ class _FilesPageState extends State<FilesPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: _buildBody(context),
-      ),
+      body: RefreshIndicator(onRefresh: _load, child: _buildBody(context)),
     );
   }
 
@@ -152,7 +165,11 @@ class _FilesPageState extends State<FilesPage> {
       return ListView(
         padding: const EdgeInsets.all(24),
         children: <Widget>[
-          Icon(Icons.folder_off_outlined, size: 48, color: Theme.of(context).colorScheme.outline),
+          Icon(
+            Icons.folder_off_outlined,
+            size: 48,
+            color: Theme.of(context).colorScheme.outline,
+          ),
           const SizedBox(height: 12),
           Text(
             widget.api.describeError(error),
@@ -177,8 +194,11 @@ class _FilesPageState extends State<FilesPage> {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(
                 MaterialPageRoute<void>(
-                  builder: (BuildContext context) =>
-                      FilesPage(api: widget.api, root: _roots.indexOf(name), title: name),
+                  builder: (BuildContext context) => FilesPage(
+                    api: widget.api,
+                    root: _roots.indexOf(name),
+                    title: name,
+                  ),
                 ),
               ),
             ),
@@ -186,7 +206,8 @@ class _FilesPageState extends State<FilesPage> {
         ],
       );
     }
-    if (_entries.isEmpty) return ListView(children: const <Widget>[_EmptyHint('这个目录是空的')]);
+    if (_entries.isEmpty)
+      return ListView(children: const <Widget>[_EmptyHint('这个目录是空的')]);
     return ListView(
       children: <Widget>[
         for (final FsEntry entry in _entries)
@@ -195,9 +216,14 @@ class _FilesPageState extends State<FilesPage> {
               entry.isDir ? Icons.folder_outlined : Icons.description_outlined,
               color: entry.isDir ? Theme.of(context).colorScheme.primary : null,
             ),
-            title: Text(entry.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            title: Text(
+              entry.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
             trailing: entry.isDir ? const Icon(Icons.chevron_right) : null,
-            onTap: () => entry.isDir ? _openDir(entry.name) : _openFile(entry.name),
+            onTap: () =>
+                entry.isDir ? _openDir(entry.name) : _openFile(entry.name),
           ),
         if (_truncated)
           const Padding(
@@ -216,7 +242,12 @@ class FileViewPage extends StatefulWidget {
   /// @param api  文件能力面
   /// @param root 根序号
   /// @param path 相对路径（宿主回带同值）
-  const FileViewPage({super.key, required this.api, required this.root, required this.path});
+  const FileViewPage({
+    super.key,
+    required this.api,
+    required this.root,
+    required this.path,
+  });
 
   /// 文件能力面。
   final FilesApi api;
@@ -302,7 +333,9 @@ class _FileViewPageState extends State<FileViewPage> {
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 12),
-          Center(child: OutlinedButton(onPressed: _load, child: const Text('重试'))),
+          Center(
+            child: OutlinedButton(onPressed: _load, child: const Text('重试')),
+          ),
         ],
       );
     }
@@ -326,7 +359,11 @@ class _FileViewPageState extends State<FileViewPage> {
         else
           SelectableText(
             file.text,
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 13, height: 1.45),
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 13,
+              height: 1.45,
+            ),
           ),
       ],
     );

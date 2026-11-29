@@ -15,6 +15,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../contract/frame.dart';
+import '../contract/send_image.dart';
 import '../contract/pairing_link.dart';
 import '../transport/bridge_client.dart';
 import '../transport/pairing_profile.dart';
@@ -603,11 +604,12 @@ final class BridgeConnectionController extends ChangeNotifier
     }
   }
 
-  /// 在当前会话发一条提示词。
+  /// 在当前会话发一条提示词（可附已压缩的图片提案）。
   ///
   /// @param text 用户输入（去首尾空白后为空 = 不发）
+  /// @param images 已压缩到桥帧预算内的图片提案（真值由宿主落盘复算，本层不碰字节）
   /// @returns 是否已交给宿主（`false` 时 [SessionView.error] 或 [notice] 有原因）
-  Future<bool> sendPrompt(String text) async {
+  Future<bool> sendPrompt(String text, [List<ImageProposal>? images]) async {
     final SessionView? view = activeView;
     final RemoteBridge? client = _client;
     if (view == null || client == null) return false;
@@ -618,6 +620,7 @@ final class BridgeConnectionController extends ChangeNotifier
         rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
         sid: view.sid,
         text: text,
+        images: images,
       );
       // 宿主受理后由它推 status / 正文增量；这里不乐观改相位（不猜 PC 的裁决）
       client.sendRaw(frame.toWireJson());

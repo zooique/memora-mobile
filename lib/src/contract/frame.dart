@@ -18,6 +18,8 @@ library;
 
 import 'dart:convert';
 
+import 'send_image.dart';
+
 part 'snapshot.dart';
 part 'rich_delta.dart';
 part 'command.dart';

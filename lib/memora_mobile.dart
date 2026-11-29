@@ -13,6 +13,9 @@
 library;
 
 export 'src/contract/frame.dart';
+// 发图提案与压缩判据（手机发图链；与帧构造同属纯 Dart 可测面）
+export 'src/contract/send_image.dart';
+export 'src/contract/image_compress.dart';
 export 'src/contract/pairing_link.dart';
 export 'src/transport/pairing_profile.dart';
 export 'src/transport/pinned_tls_client.dart';

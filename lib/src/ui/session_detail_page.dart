@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'process_timeline.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
+import 'attachment_picker.dart';
 import 'connection_controller.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
 import 'files_page.dart';
@@ -49,8 +50,8 @@ class SessionDetailPage extends StatefulWidget {
     super.key,
     required this.controller,
     this.draftRole,
-  })  : sid = '',
-        title = '新对话';
+  }) : sid = '',
+       title = '新对话';
 
   /// 连接控制器。
   final BridgeConnectionController controller;
@@ -70,8 +71,14 @@ class SessionDetailPage extends StatefulWidget {
 
 /// [SessionDetailPage] 的状态：输入框 + 订阅控制器 + 进入即订阅（草稿页进入不订阅）。
 class _SessionDetailPageState extends State<SessionDetailPage> {
-  /// 提示词输入框。
+  /// 提示词输入框（文本的唯一真源）。
   final TextEditingController _input = TextEditingController();
+
+  /// 待发送图片提案（图片的唯一读口：只由 [_onPick] 写入、[_send] 消费并清空）。
+  ///
+  /// 与 `_input.text` 是「两条内容通道」而非「同一事实两处登记」：文本与图片是不同类型，
+  /// 天然不会漂移；两者同在 [_send] 成功回执后一次性清空，生命周期对齐。
+  List<ImageProposal> _pendingImages = <ImageProposal>[];
 
   /// 滚动控制器（打开定位、发送后、一键到底共用同一份位置与目标读取点）。
   final ScrollController _scroll = ScrollController();
@@ -130,7 +137,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       if (landed != null && landed != _title) _title = landed;
     }
     final SessionView? view = widget.controller.activeView;
-    if (view != null && view.rounds.isNotEmpty && _bottomSnappedSid != view.sid) {
+    if (view != null &&
+        view.rounds.isNotEmpty &&
+        _bottomSnappedSid != view.sid) {
       _bottomSnappedSid = view.sid;
       _scrollToBottom(animated: false);
     }
@@ -149,16 +158,65 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (away != _awayFromBottom) setState(() => _awayFromBottom = away);
   }
 
+  /// 是否允许发送 / 选择附件（同一判据，避免输入条与弹窗各判一份）。
+  ///
+  /// 草稿页没有视图，可发条件只看连接与建会话是否在途；
+  /// 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答。
+  bool _canSend(bool connected, SessionView? view) =>
+      connected &&
+      !_creating &&
+      (_isDraft ||
+          (view != null &&
+              !view.isRunning &&
+              !view.isConfirmPending &&
+              !view.hasQuestions));
+
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
   Future<void> _send() async {
     if (_isDraft) {
       await _createAndSend();
       return;
     }
-    final bool sent = await widget.controller.sendPrompt(_input.text);
+    final bool sent = await widget.controller.sendPrompt(
+      _input.text,
+      _pendingImages,
+    );
     if (!sent) return;
+    // 成功才清空：文本与图片同一时点复位，不存在「图发了但 chip 还在」的漂移态。
     _input.clear();
+    _pendingImages = <ImageProposal>[];
+    if (mounted) setState(() {});
     _scrollToBottom();
+  }
+
+  /// 处理「＋」弹窗选择：文件引用插入输入框，图片加入待发列表。
+  Future<void> _onPick() async {
+    final AttachmentPick? pick = await showAttachmentPicker(
+      context: context,
+      controller: widget.controller,
+      canPickFiles: widget.controller.canBrowseFiles,
+    );
+    if (pick == null || !mounted) return;
+    if (pick is FileReferencePick) {
+      // 注入为纯文本引用（不是 PC 的 ChatRef）：模型要读内容自行调 read_file。
+      // 这是「指针」不是「内容快照」，与 files_page.dart 不缓存文件的纪律一致。
+      final String ref = '@${pick.path}';
+      final String current = _input.text;
+      final String next = current.isEmpty
+          ? ref
+          : '${current.endsWith(' ') || current.endsWith('\n') ? '' : ' '}$ref';
+      _input.value = _input.value.copyWith(
+        text: next,
+        selection: TextSelection.collapsed(offset: next.length),
+      );
+      return;
+    }
+    if (pick is ImagePicks) {
+      setState(
+        () =>
+            _pendingImages = <ImageProposal>[..._pendingImages, ...pick.images],
+      );
+    }
   }
 
   /// 草稿页的发送：先建会话（带上用户选的角色），再订阅、再发首条消息。
@@ -185,11 +243,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     // 先订阅拿到视图，再发首条消息（控制器 sendPrompt 依赖 activeView）
     await widget.controller.openSession(created.sid);
     if (!mounted) return;
-    final bool sent = await widget.controller.sendPrompt(text);
+    final bool sent = await widget.controller.sendPrompt(text, _pendingImages);
     if (!mounted) return;
     setState(() => _creating = false);
     if (!sent) return;
     _input.clear();
+    _pendingImages = <ImageProposal>[];
     _scrollToBottom();
   }
 
@@ -247,7 +306,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   @override
   Widget build(BuildContext context) {
     final SessionView? view = widget.controller.activeView;
-    final bool connected = widget.controller.status == BridgeConnectionStatus.connected;
+    final bool connected =
+        widget.controller.status == BridgeConnectionStatus.connected;
     final ColorScheme colors = Theme.of(context).colorScheme;
     // 会话级角色：先看最近一轮的身份（PC 中途切换角色后最新），再看会话元数据记录。
     // 两处都没有就不显示——不编一个 'AI' 占位冒充当前角色。
@@ -270,9 +330,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 currentRole,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(
-                  context,
-                ).textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
           ],
         ),
@@ -285,8 +345,10 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             ...view!.attention.map(
               (ConfirmAttentionFrame item) => _AttentionCard(
                 attention: item,
-                onApprove: () => widget.controller.answerConfirm(item.requestId, true),
-                onReject: () => widget.controller.answerConfirm(item.requestId, false),
+                onApprove: () =>
+                    widget.controller.answerConfirm(item.requestId, true),
+                onReject: () =>
+                    widget.controller.answerConfirm(item.requestId, false),
               ),
             ),
           Expanded(
@@ -305,30 +367,34 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                           // 组件测试按类型找会命中多个；此处给会话消息流一个唯一锚。
                           key: const ValueKey<String>('session-rounds-scroll'),
                           controller: _scroll,
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          itemCount: view.rounds.length,
-                          itemBuilder: (BuildContext context, int index) => RoundCard(
-                            round: view.rounds[index],
-                            // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
-                            sessionRole: recordedRole,
-                            // 形态分叉唯一判据：宿主下发的宝会话指针（手机零推断、不靠标题猜）。
-                            // 用当前 _sid 而非 widget.sid：草稿页首条发送后会换成真实 sid。
-                            form: _sid == widget.controller.assistantSid
-                                ? RoundForm.assistant
-                                : RoundForm.self,
-                            // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
-                            onOpenChangedFile: (String path) {
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => FileViewPage(
-                                    api: widget.controller,
-                                    root: 0,
-                                    path: path,
-                                  ),
-                                ),
-                              );
-                            },
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
                           ),
+                          itemCount: view.rounds.length,
+                          itemBuilder: (BuildContext context, int index) =>
+                              RoundCard(
+                                round: view.rounds[index],
+                                // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
+                                sessionRole: recordedRole,
+                                // 形态分叉唯一判据：宿主下发的宝会话指针（手机零推断、不靠标题猜）。
+                                // 用当前 _sid 而非 widget.sid：草稿页首条发送后会换成真实 sid。
+                                form: _sid == widget.controller.assistantSid
+                                    ? RoundForm.assistant
+                                    : RoundForm.self,
+                                // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
+                                onOpenChangedFile: (String path) {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => FileViewPage(
+                                        api: widget.controller,
+                                        root: 0,
+                                        path: path,
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
                         ),
                 ),
                 // 一键到底：只在离底超过阈值时显形（在底部时是死键，不显示）。
@@ -373,15 +439,19 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             controller: _input,
             // 草稿页没有视图，可发条件只看连接与建会话是否在途；
             // 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答
-            enabled: connected &&
-                !_creating &&
-                (_isDraft ||
-                    (view != null &&
-                        !view.isRunning &&
-                        !view.isConfirmPending &&
-                        !view.hasQuestions)),
+            enabled: _canSend(connected, view),
             hint: _inputHint(view, connected),
             onSend: _send,
+            onPick: _canSend(connected, view) ? _onPick : null,
+            pendingImages: _pendingImages,
+            onRemoveImage: (int index) {
+              setState(
+                () => _pendingImages = <ImageProposal>[
+                  ..._pendingImages.sublist(0, index),
+                  ..._pendingImages.sublist(index + 1),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -423,7 +493,9 @@ class _DraftHint extends StatelessWidget {
             Text('新对话', style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 6),
             Text(
-              role == null ? '还没有创建会话：发送第一条消息后才会在 PC 上创建。' : '角色：$role\n发送第一条消息后才会在 PC 上创建会话。',
+              role == null
+                  ? '还没有创建会话：发送第一条消息后才会在 PC 上创建。'
+                  : '角色：$role\n发送第一条消息后才会在 PC 上创建会话。',
               textAlign: TextAlign.center,
               style: Theme.of(
                 context,
@@ -475,7 +547,14 @@ class _PhaseBar extends StatelessWidget {
             decoration: BoxDecoration(color: color, shape: BoxShape.circle),
           ),
           const SizedBox(width: 6),
-          Text(label, style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600)),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ],
       ),
     );
@@ -514,7 +593,10 @@ class _AttentionCard extends StatelessWidget {
             Text('PC 上有待批准的操作', style: Theme.of(context).textTheme.titleSmall),
             if (attention.label != null) ...<Widget>[
               const SizedBox(height: 4),
-              Text(attention.label!, style: Theme.of(context).textTheme.bodySmall),
+              Text(
+                attention.label!,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ],
             const SizedBox(height: 8),
             Row(
@@ -582,9 +664,12 @@ class _QuestionCardState extends State<QuestionCard> {
   void didUpdateWidget(covariant QuestionCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     // 题目集合变化（slot 序列不同）才重建作答状态；序列相同保留用户已填内容
-    final String before =
-        oldWidget.questions.map((PendingQuestion item) => item.slot).join('|');
-    final String after = widget.questions.map((PendingQuestion item) => item.slot).join('|');
+    final String before = oldWidget.questions
+        .map((PendingQuestion item) => item.slot)
+        .join('|');
+    final String after = widget.questions
+        .map((PendingQuestion item) => item.slot)
+        .join('|');
     if (before != after) _reset();
   }
 
@@ -627,7 +712,9 @@ class _QuestionCardState extends State<QuestionCard> {
     // 多题时卡片会超过半个屏幕：限制最大高度并让题目区内部滚动，
     // 「提交回答」固定在卡片底部——否则按钮被挤出屏幕，用户根本无法提交
     return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.5,
+      ),
       child: Card(
         margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         color: colors.tertiaryContainer,
@@ -653,13 +740,18 @@ class _QuestionCardState extends State<QuestionCard> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      for (int index = 0; index < widget.questions.length; index++) ...<Widget>[
+                      for (
+                        int index = 0;
+                        index < widget.questions.length;
+                        index++
+                      ) ...<Widget>[
                         Text(widget.questions[index].question),
                         if (widget.questions[index].options.isNotEmpty)
                           Wrap(
                             spacing: 8,
                             children: <Widget>[
-                              for (final String option in widget.questions[index].options)
+                              for (final String option
+                                  in widget.questions[index].options)
                                 ChoiceChip(
                                   label: Text(option),
                                   selected: _selected[index] == option,
@@ -677,7 +769,8 @@ class _QuestionCardState extends State<QuestionCard> {
                           decoration: const InputDecoration(hintText: '输入回答'),
                           onChanged: (String _) => setState(() {}),
                         ),
-                        if (index != widget.questions.length - 1) const Divider(),
+                        if (index != widget.questions.length - 1)
+                          const Divider(),
                       ],
                     ],
                   ),
@@ -687,7 +780,9 @@ class _QuestionCardState extends State<QuestionCard> {
               Align(
                 alignment: Alignment.centerRight,
                 child: FilledButton(
-                  onPressed: _complete ? () => widget.onSubmit(_collect()) : null,
+                  onPressed: _complete
+                      ? () => widget.onSubmit(_collect())
+                      : null,
                   child: const Text('提交回答'),
                 ),
               ),
@@ -804,9 +899,9 @@ class RoundCard extends StatelessWidget {
     final Object? rawChangedFiles = round['changedFiles'];
     final List<String> changedFiles = rawChangedFiles is List<Object?>
         ? rawChangedFiles
-            .whereType<String>()
-            .where((String p) => p.isNotEmpty)
-            .toList(growable: false)
+              .whereType<String>()
+              .where((String p) => p.isNotEmpty)
+              .toList(growable: false)
         : const <String>[];
     final Object? rawStatus = round['status'];
     final bool settled =
@@ -847,7 +942,10 @@ class RoundCard extends StatelessWidget {
                   ),
                   // 用户气泡也用 SelectableText：长按可弹系统复制菜单，与助手正文同一套机制。
                   // 不造自定义「长按复制按钮」——系统会出 Copy/Select all，自定义菜单是第二套并会与它打架。
-                  child: SelectableText(userText, style: const TextStyle(height: 1.45)),
+                  child: SelectableText(
+                    userText,
+                    style: const TextStyle(height: 1.45),
+                  ),
                 ),
               ),
             ),
@@ -916,7 +1014,9 @@ class RoundCard extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
+                      color: colors.surfaceContainerHighest.withValues(
+                        alpha: 0.45,
+                      ),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: MarkdownBody(data: assistantText, selectable: true),
@@ -931,7 +1031,9 @@ class RoundCard extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               '（这一轮内容过长，移动端只显示截断后的部分）',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+              style: Theme.of(
+                context,
+              ).textTheme.bodySmall?.copyWith(color: colors.outline),
             ),
           ],
           // 每轮文件改动清单（只读）：正文底部、过程时间线之外；摘要行即折叠开关。
@@ -944,10 +1046,10 @@ class RoundCard extends StatelessWidget {
               onOpenChangedFile: onOpenChangedFile,
             ),
           ],
-            // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
-            // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
-            // ts 缺失 / 非法只显示复制按钮，不拿当前时间冒充。
-            if (chainText.isNotEmpty || clock != null) ...<Widget>[
+          // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
+          // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
+          // ts 缺失 / 非法只显示复制按钮，不拿当前时间冒充。
+          if (chainText.isNotEmpty || clock != null) ...<Widget>[
             // 底栏间距两种形态共用：真机反馈工作会话与宝会话应对齐，间距是滚动/布局职责，
             // 不是会话形态职责——不分叉就是少一处判据。
             const SizedBox(height: 4),
@@ -979,9 +1081,9 @@ class RoundCard extends StatelessWidget {
                 if (clock != null)
                   Text(
                     clock,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                      color: colors.outline,
-                    ),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.labelSmall?.copyWith(color: colors.outline),
                   ),
               ],
             ),
@@ -1000,6 +1102,9 @@ class _InputBar extends StatelessWidget {
     required this.enabled,
     required this.hint,
     required this.onSend,
+    required this.onPick,
+    required this.pendingImages,
+    required this.onRemoveImage,
   });
 
   /// 输入框控制器。
@@ -1014,6 +1119,15 @@ class _InputBar extends StatelessWidget {
   /// 发送回调。
   final Future<void> Function() onSend;
 
+  /// 「＋」选择回调（null = 当前不可选，按钮置灰）。
+  final Future<void> Function()? onPick;
+
+  /// 待发送图片（只在此展示 chip；唯一读口在页面 State）。
+  final List<ImageProposal> pendingImages;
+
+  /// 移除某张待发图片（按位次）。
+  final void Function(int index) onRemoveImage;
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
@@ -1024,28 +1138,59 @@ class _InputBar extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
+        // Column 外层：附件预览在上、原输入 Row 在下，避免「＋」挤掉 Expanded 宽度。
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Expanded(
-              child: TextField(
-                controller: controller,
-                enabled: enabled,
-                minLines: 1,
-                maxLines: 4,
-                textInputAction: TextInputAction.newline,
-                decoration: InputDecoration(
-                  hintText: hint,
-                  isDense: true,
-                  border: const OutlineInputBorder(),
+            if (pendingImages.isNotEmpty)
+              SizedBox(
+                height: 64,
+                child: ListView.builder(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: pendingImages.length,
+                  itemBuilder: (BuildContext context, int index) => Padding(
+                    padding: const EdgeInsets.only(right: 8, bottom: 4),
+                    child: Chip(
+                      // 已压缩的提案只报声明尺寸；真值由宿主落盘复算，这里不猜 sha。
+                      label: Text(
+                        '图片 ${index + 1} · ${pendingImages[index].width}×${pendingImages[index].height}',
+                      ),
+                      onDeleted: () => onRemoveImage(index),
+                    ),
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            IconButton.filled(
-              onPressed: enabled ? () => onSend() : null,
-              icon: const Icon(Icons.send),
-              tooltip: '发送',
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                IconButton(
+                  onPressed: onPick != null ? () => onPick!() : null,
+                  icon: const Icon(Icons.add_circle_outline),
+                  tooltip: '添加图片或项目文件',
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: TextField(
+                    controller: controller,
+                    enabled: enabled,
+                    minLines: 1,
+                    maxLines: 4,
+                    textInputAction: TextInputAction.newline,
+                    decoration: InputDecoration(
+                      hintText: hint,
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton.filled(
+                  onPressed: enabled ? () => onSend() : null,
+                  icon: const Icon(Icons.send),
+                  tooltip: '发送',
+                ),
+              ],
             ),
           ],
         ),
@@ -1097,7 +1242,9 @@ class _ChangedFilesListState extends State<_ChangedFilesList> {
                 ),
                 Text(
                   '本轮改动了 ${widget.files.length} 个文件',
-                  style: theme.textTheme.bodySmall?.copyWith(color: colors.outline),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.outline,
+                  ),
                 ),
               ],
             ),
@@ -1115,7 +1262,9 @@ class _ChangedFilesListState extends State<_ChangedFilesList> {
                   path,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(color: colors.primary),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: colors.primary,
+                  ),
                 ),
               ),
             ),

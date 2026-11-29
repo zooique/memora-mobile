@@ -7,20 +7,39 @@
 /// 本文件只做「按既定形状拼帧」——不复制宿主的裁决判据，也不猜字段。
 part of 'frame.dart';
 
-/// 构造一条 `send` 上行命令（手机发提示词）。
+/// 构造一条 `send` 上行命令（手机发提示词，可附图片提案）。
 ///
 /// 契约真源：宿主 `remoteBridge.parseCommand` 的 `send` 分支——载荷是 `{ text }`，
 /// 空串 / 纯空白按「写坏」处理（宿主会断连），故这里先 fail-fast。
+/// 图片的 `images` 是**加字段扩张**（`p` 无字段白名单，旧宿主忽略、旧帧不带此键）；
+/// 真值仍由宿主 `ingestImage` 复算，本层只按声明形状拼帧。
 /// 相位是否允许发（`running` / `confirm-pending` 会被宿主判 `busy`）归宿主裁决，本层不预判。
 SendCommandFrame buildSendCommandFrame({
   required String rid,
   required String sid,
   required String text,
+  List<ImageProposal>? images,
 }) {
   if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
   if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
   if (text.trim().isEmpty) throw ArgumentError.value(text, 'text', '不能为空');
-  return SendCommandFrame(rid: rid, sid: sid, text: text);
+  if (images != null && !isImageCountAllowed(images.length)) {
+    throw ArgumentError.value(images.length, 'images', '超过宿主一轮图片上限');
+  }
+  if (images != null) {
+    for (final ImageProposal image in images) {
+      if (image.base64.isEmpty) {
+        throw ArgumentError.value(image.base64, 'images.base64', '不能为空');
+      }
+      if (image.mime.isEmpty) {
+        throw ArgumentError.value(image.mime, 'images.mime', '不能为空');
+      }
+      if (image.width <= 0 || image.height <= 0) {
+        throw ArgumentError.value(image, 'images.dimensions', '必须为正');
+      }
+    }
+  }
+  return SendCommandFrame(rid: rid, sid: sid, text: text, images: images);
 }
 
 /// `send` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
@@ -29,6 +48,7 @@ final class SendCommandFrame extends WireFrame {
     required this.rid,
     required this.sid,
     required this.text,
+    this.images,
   });
 
   /// 上行请求 id（宿主错误帧按它回执）。
@@ -40,6 +60,9 @@ final class SendCommandFrame extends WireFrame {
   /// 提示词正文（宿主原样交给 `handleInput`，本层不 trim——正文里的空白属用户意图）。
   final String text;
 
+  /// 图片提案（缺省 = 旧帧形状；真值由宿主复算）。
+  final List<ImageProposal>? images;
+
   /// 序列化为宿主可解析的 JSON 文本。
   String toWireJson() => jsonEncode({
     't': 'cmd',
@@ -47,7 +70,11 @@ final class SendCommandFrame extends WireFrame {
     'rid': rid,
     'sid': sid,
     'kind': 'send',
-    'p': {'text': text},
+    'p': <String, Object?>{
+      'text': text,
+      if (images != null && images!.isNotEmpty)
+        'images': images!.map((ImageProposal image) => image.toJson()).toList(),
+    },
   });
 }
 
@@ -65,7 +92,8 @@ ConfirmAnswerCommandFrame buildConfirmAnswerFrame({
 }) {
   if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
   if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
-  if (requestId.isEmpty) throw ArgumentError.value(requestId, 'requestId', '不能为空');
+  if (requestId.isEmpty)
+    throw ArgumentError.value(requestId, 'requestId', '不能为空');
   return ConfirmAnswerCommandFrame(
     rid: rid,
     sid: sid,
@@ -87,7 +115,8 @@ ResumeCommandFrame buildResumeFrame({
 }) {
   if (upSeq < 0) throw ArgumentError.value(upSeq, 'upSeq', '必须非负');
   if (recvSeq < 0) throw ArgumentError.value(recvSeq, 'recvSeq', '必须非负');
-  if (sid != null && sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空串');
+  if (sid != null && sid.isEmpty)
+    throw ArgumentError.value(sid, 'sid', '不能为空串');
   return ResumeCommandFrame(upSeq: upSeq, recvSeq: recvSeq, sid: sid);
 }
 
@@ -153,12 +182,20 @@ AnswerCommandFrame buildAnswerCommandFrame({
 }) {
   if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
   if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
-  return AnswerCommandFrame(rid: rid, sid: sid, answers: List<String>.unmodifiable(answers));
+  return AnswerCommandFrame(
+    rid: rid,
+    sid: sid,
+    answers: List<String>.unmodifiable(answers),
+  );
 }
 
 /// `answer` 上行帧（回答提问）。
 final class AnswerCommandFrame extends WireFrame {
-  const AnswerCommandFrame({required this.rid, required this.sid, required this.answers});
+  const AnswerCommandFrame({
+    required this.rid,
+    required this.sid,
+    required this.answers,
+  });
 
   /// 请求号（宿主按它回 `cmd_ok`）。
   final String rid;
@@ -171,11 +208,11 @@ final class AnswerCommandFrame extends WireFrame {
 
   /// 序列化为宿主可解析的 JSON 文本。
   String toWireJson() => jsonEncode({
-        't': 'cmd',
-        'ch': 'cmd',
-        'rid': rid,
-        'sid': sid,
-        'kind': 'answer',
-        'p': {'answers': answers},
-      });
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'answer',
+    'p': {'answers': answers},
+  });
 }
