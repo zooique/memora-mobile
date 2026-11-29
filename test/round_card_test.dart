@@ -245,7 +245,7 @@ void main() {
     }
   });
 
-  testWidgets('已收场轮显示文件改动清单，点击回传原路径', (WidgetTester tester) async {
+  testWidgets('已收场轮默认折叠，点摘要展开后点文件回传原路径', (WidgetTester tester) async {
     final List<String> opened = <String>[];
     await tester.pumpWidget(_host(
       _round(
@@ -255,7 +255,12 @@ void main() {
       ),
       onOpenChangedFile: opened.add,
     ));
+    // 默认折叠：只有摘要，文件名不出现
     expect(find.text('本轮改动了 2 个文件'), findsOneWidget);
+    expect(find.text('src/a.ts'), findsNothing);
+    // 展开后才出现文件行
+    await tester.tap(find.text('本轮改动了 2 个文件'));
+    await tester.pump();
     expect(find.text('src/a.ts'), findsOneWidget);
     await tester.tap(find.text('docs/b.md'));
     expect(opened, <String>['docs/b.md']);
@@ -294,6 +299,8 @@ void main() {
       ),
     ));
     expect(find.text('本轮改动了 1 个文件'), findsOneWidget);
+    await tester.tap(find.text('本轮改动了 1 个文件'));
+    await tester.pump();
     expect(find.text('ok.ts'), findsOneWidget);
   });
 }

@@ -934,30 +934,15 @@ class RoundCard extends StatelessWidget {
               style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
             ),
           ],
-          // 每轮文件改动清单（只读）：正文底部、过程时间线之外；点击进文件预览。
+          // 每轮文件改动清单（只读）：正文底部、过程时间线之外；摘要行即折叠开关。
+          // 默认折叠（对齐 TRAE 工作集：摘要一行不占地方）；点击展开后才出现文件名。
           // 宝形态整段隐藏（微信心智，与 PC body[data-form='assistant'] 同口径）。
           if (!isAssistant && settled && changedFiles.isNotEmpty) ...<Widget>[
             const SizedBox(height: 8),
-            Text(
-              '本轮改动了 ${changedFiles.length} 个文件',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+            _ChangedFilesList(
+              files: changedFiles,
+              onOpenChangedFile: onOpenChangedFile,
             ),
-            for (final String path in changedFiles)
-              InkWell(
-                onTap: onOpenChangedFile == null ? null : () => onOpenChangedFile!(path),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text(
-                    path,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colors.primary),
-                  ),
-                ),
-              ),
           ],
             // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
             // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
@@ -1065,6 +1050,76 @@ class _InputBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// 每轮文件改动清单（消息级只读，**默认折叠**）
+///
+/// 折叠态只存在于本 widget 的 State 里：重进会话 / 重放回到默认折叠（不落盘、不新增存储），
+/// 与 TRAE 工作集「切换会话重置折叠」同口径。摘要行即开关，展开后才出现文件行。
+class _ChangedFilesList extends StatefulWidget {
+  const _ChangedFilesList({required this.files, this.onOpenChangedFile});
+
+  /// 主根相对 POSIX 路径（调用方已过滤坏条目）
+  final List<String> files;
+
+  /// 点击文件行回调（父层导航到文件预览；null = 行不可点）
+  final ValueChanged<String>? onOpenChangedFile;
+
+  @override
+  State<_ChangedFilesList> createState() => _ChangedFilesListState();
+}
+
+class _ChangedFilesListState extends State<_ChangedFilesList> {
+  /// 是否展开文件列表（默认折叠：摘要只占一行）
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        // 摘要行 = 折叠开关；chevron 指示当前状态
+        InkWell(
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  _expanded ? Icons.expand_more : Icons.chevron_right,
+                  size: 16,
+                  color: colors.outline,
+                ),
+                Text(
+                  '本轮改动了 ${widget.files.length} 个文件',
+                  style: theme.textTheme.bodySmall?.copyWith(color: colors.outline),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_expanded)
+          for (final String path in widget.files)
+            InkWell(
+              onTap: widget.onOpenChangedFile == null
+                  ? null
+                  : () => widget.onOpenChangedFile!(path),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  path,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(color: colors.primary),
+                ),
+              ),
+            ),
+      ],
     );
   }
 }
