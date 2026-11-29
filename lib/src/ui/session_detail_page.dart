@@ -110,8 +110,19 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     super.initState();
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
-    // 只有真实会话才订阅；草稿页此时在 PC 上还不存在，发 sub 会被宿主拒绝
-    if (widget.sid.isNotEmpty) widget.controller.openSession(widget.sid);
+    // 只有真实会话才订阅；草稿页此时在 PC 上还不存在，发 sub 会被宿主拒绝。
+    //
+    // ⚠️ 必须推迟到首帧之后：`openSession` 会同步 `notifyListeners`，监听方 HomeView 随即
+    // `setState`，而此刻本页仍在 `initState` → `_firstBuild`（构建期）⇒ Flutter 抛
+    // 「setState() or markNeedsBuild() called during build」（2026-11-29 桌面端真机栈实证：
+    // initState → openSession → _notify → HomeView._onChanged → setState）。
+    final String sid = widget.sid;
+    if (sid.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        widget.controller.openSession(sid);
+      });
+    }
   }
 
   @override

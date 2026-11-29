@@ -28,6 +28,39 @@ import 'user_message_merge.dart';
 // 新会话标题落定：有界重拉宿主列表，判据单点且不造第二份标题真源
 import 'session_naming_probe.dart';
 
+/// 宿主错误码 → 用户可读的一句话（错误码枚举真源在宿主 `remoteCommandPolicy`，本层只翻译）。
+///
+/// ⚠️ `forbidden` 有两种来源，**不能一概译成「没有权限」**：
+///   - 档位 / 权限拒绝：宿主不带 `msg`，此时才是「设备没有这个权限」；
+///   - 文件面失败：宿主把所有 `RemoteFsFailure` 都压在 `forbidden` 上，真因放在 `msg`
+///     （如「文件或目录不存在」「不是文本文件，暂不支持预览」「工作区不存在或已关闭」）。
+/// 有 `msg` 就必须显示真因，否则用户删掉文件后会被引导去 PC 改一个无关的权限配置
+/// （2026-11-29 桌面端真机实测：点开已删除文件报「这台设备没有这个权限」）。
+///
+/// 抽成顶层纯函数（与 `recentRoundsWindow` 同一形态）是为了能离线单测文案映射，
+/// 不必为了测一句话去构造整个连接状态机。
+String describeRemoteCode(String code, String? message) {
+  final String? detail = (message == null || message.trim().isEmpty)
+      ? null
+      : message.trim();
+  switch (code) {
+    case 'bad_passcode':
+      return '配对码无效或已过期（仅首次配对需要）。请在 PC 设置页重新生成配对连接串后再导入。';
+    case 'forbidden':
+      // 文件面失败带真因：原样显示，不叠加「没有权限」的误判
+      if (detail != null) return detail;
+      return '这台设备没有这个权限（PC 上可改为「可发送」）。';
+    case 'busy':
+      return 'PC 上这个会话正在生成或等待审批，稍后再发。';
+    case 'stale_phase':
+      return '会话状态刚变化，请在 PC 处理当前审批后再试。';
+    case 'no_session':
+      return '这个会话在 PC 上已不存在（可能被删除），回列表刷新一下。';
+    default:
+      return detail == null ? '宿主拒绝了请求：$code' : '宿主拒绝了请求：$code（$detail）';
+  }
+}
+
 /// 手机端保留的会话轮次窗口：对齐 PC `historyLoad.MAX_HISTORY_ROUNDS = 60`。
 ///
 /// 为什么在消费侧而不是宿主裁剪点：宿主设计 §6.4 的契约是「快照全量替换本地轮次」，
@@ -1023,25 +1056,9 @@ final class BridgeConnectionController extends ChangeNotifier
     return '连接失败：$error';
   }
 
-  /// 宿主错误码 → 用户可读的一句话（错误码枚举真源在宿主 `remoteCommandPolicy`，本层只翻译）
-  String _describeCode(String code, String? message) {
-    switch (code) {
-      case 'bad_passcode':
-        return '配对码无效或已过期（仅首次配对需要）。请在 PC 设置页重新生成配对连接串后再导入。';
-      case 'forbidden':
-        return '这台设备没有这个权限（PC 上可改为「可发送」）。';
-      case 'busy':
-        return 'PC 上这个会话正在生成或等待审批，稍后再发。';
-      case 'stale_phase':
-        return '会话状态刚变化，请在 PC 处理当前审批后再试。';
-      case 'no_session':
-        return '这个会话在 PC 上已不存在（可能被删除），回列表刷新一下。';
-      default:
-        return message == null || message.isEmpty
-            ? '宿主拒绝了请求：$code'
-            : '宿主拒绝了请求：$code（$message）';
-    }
-  }
+  /// 宿主错误码 → 用户可读的一句话（翻译单点在顶层 [describeRemoteCode]）
+  String _describeCode(String code, String? message) =>
+      describeRemoteCode(code, message);
 
   /// 默认设备展示名（宿主设备表里显示；不承担身份判据）。
   ///
