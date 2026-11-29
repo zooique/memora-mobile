@@ -86,11 +86,18 @@ Future<AttachmentPick?> showAttachmentPicker({
 /// 一次最多 [maxSendImages] 张（与宿主一轮上限同口径，前置提示不发注定被拒的帧）。
 Future<void> _pickImages(BuildContext context) async {
   final ImagePicker picker = ImagePicker();
-  final List<XFile> picked = await picker.pickMultiImage();
+  final List<XFile> allPicked = await picker.pickMultiImage();
+  // 前置裁剪：不让 chip 显示注定被宿主拒收的张数；预算按实际留下的张数算。
+  final List<XFile> picked = capImagesToTurnLimit(0, allPicked);
   if (picked.isEmpty || !context.mounted) return;
 
   final List<ImageProposal> proposals = <ImageProposal>[];
   final List<String> rejected = <String>[];
+  if (allPicked.length > picked.length) {
+    rejected.add(
+      '本轮最多 $maxSendImages 张，另有 ${allPicked.length - picked.length} 张未加入',
+    );
+  }
   final int budget = compressedTargetBytes(picked.length);
   for (final XFile file in picked) {
     try {

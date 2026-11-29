@@ -212,10 +212,20 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       return;
     }
     if (pick is ImagePicks) {
-      setState(
-        () =>
-            _pendingImages = <ImageProposal>[..._pendingImages, ...pick.images],
+      // 累加也走同一前置判据：多次选图不能靠 State 突破一轮上限（SSOT 单点）。
+      final List<ImageProposal> kept = capImagesToTurnLimit(
+        _pendingImages.length,
+        pick.images,
       );
+      setState(
+        () => _pendingImages = <ImageProposal>[..._pendingImages, ...kept],
+      );
+      final int dropped = pick.images.length - kept.length;
+      if (dropped > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('本轮最多 $maxSendImages 张，另有 $dropped 张未加入')),
+        );
+      }
     }
   }
 

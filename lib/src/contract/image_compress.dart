@@ -37,9 +37,9 @@ final class CompressResult {
 
 /// 把任意图片字节压到 [targetBytes] 内，产出 JPEG 提案。
 ///
-/// 质量从 85 起按 12 递减（85/73/61/49/37），末档仍超限则缩放 0.75 再试一轮；
-/// 两轮都过不了才拒收——保证「能发的图尽量发」，不因为一张大图拖垮整轮。
-/// 每档都复核实际编码字节（不信任 quality 参数的线性假设）。
+/// 质量档与缩放级数各是一张具名常量表（真值见下方），逐组合试，每档都复核
+/// 实际编码字节（不信任 quality 参数的线性假设）；所有组合都过不了才拒收——
+/// 保证「能发的图尽量发」，不因为一张大图拖垮整轮。
 CompressResult compressForSend({
   required Uint8List bytes,
   required String name,

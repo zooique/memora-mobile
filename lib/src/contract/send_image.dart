@@ -28,6 +28,16 @@ const int maxSendImages = 5;
 /// 张数前置判据（宿主仍会再裁一次；这里只是不发注定被拒的帧）。
 bool isImageCountAllowed(int count) => count >= 0 && count <= maxSendImages;
 
+/// 按剩余额度裁剪本轮新选的条目，返回可加入的部分（保持原顺序）。
+///
+/// 判据单点在 [maxSendImages]：选图面板与页面 State 的累加都走这里，避免
+/// 「chip 显示 6 张、发送才 fail-fast」和「多次选图累加破上限」两种假象。
+/// 已超额时 remaining 为 0，不再放行任何新条目（不靠负数 take 自愈）。
+List<T> capImagesToTurnLimit<T>(int existingCount, List<T> incoming) {
+  final int remaining = (maxSendImages - existingCount).clamp(0, maxSendImages);
+  return incoming.take(remaining).toList();
+}
+
 /// 给定张数时每张图的压缩目标字节数（向下取整、至少 1）。
 int compressedTargetBytes(int count) =>
     count <= 0 ? imagePayloadBudgetBytes : imagePayloadBudgetBytes ~/ count;

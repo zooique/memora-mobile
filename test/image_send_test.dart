@@ -117,5 +117,20 @@ void main() {
       expect(isImageCountAllowed(6), isFalse);
       expect(isImageCountAllowed(5), isTrue);
     });
+
+    test('前置裁剪：单次选 7 张只留 5 张（不让 chip 显示注定被拒的图）', () {
+      final List<int> picked = List<int>.generate(7, (int i) => i);
+      expect(capImagesToTurnLimit(0, picked), <int>[0, 1, 2, 3, 4]);
+    });
+
+    test('前置裁剪：已有 3 张时再选 4 张只留 2 张（多次累加不突破上限）', () {
+      final List<int> incoming = List<int>.generate(4, (int i) => 10 + i);
+      expect(capImagesToTurnLimit(3, incoming), <int>[10, 11]);
+    });
+
+    test('前置裁剪：已满时不新增，且已超额时不再放行（不自愈假象）', () {
+      expect(capImagesToTurnLimit(5, <int>[1, 2]), isEmpty);
+      expect(capImagesToTurnLimit(7, <int>[1, 2]), isEmpty);
+    });
   });
 }
