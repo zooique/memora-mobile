@@ -19,6 +19,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../contract/frame.dart';
 import 'pinned_tls_client.dart';
@@ -47,6 +48,10 @@ final class BridgeErrorException implements Exception {
 
 /// 单帧等待上限（超过即判定链路异常，避免 await 永久挂起）。
 const Duration _frameTimeout = Duration(seconds: 15);
+
+/// 图片字节（blob）等待上限（比分帧超时短：旧宿主无 blob handler 会静默丢弃，
+/// 用较短上限尽快降级为文字卡，而不是让用户对着空白等 15 秒）。
+const Duration _blobTimeout = Duration(seconds: 10);
 
 /// 连接控制器依赖的桥能力面（窄接口）。
 ///
@@ -78,6 +83,9 @@ abstract interface class RemoteBridge {
 
   /// 读某根下某相对路径的文本。
   Future<FsFileFrame> requestFsRead({required int root, required String path});
+
+  /// 按 sha256 + mime 取图片字节（`blob_get` 多片累积后拼接）。
+  Future<Uint8List> requestBlob({required String ref, String? mime});
 
   /// 订阅某会话并返回首帧快照。
   Future<SnapshotFrame> subscribe(String sid);
@@ -415,6 +423,74 @@ final class BridgeClient implements RemoteBridge {
       );
     }
     return result as FsFileFrame;
+  }
+
+  /// 按 sha256 + mime 取图片字节：发 `blob_get`，累积全部 `blob_data` 分片后拼接。
+  ///
+  /// 多片不能用 [$ _awaitFrame]（它按「首个匹配帧」完成），故单独订阅 `_frames`：
+  ///   - 按 `rid` 配对回执 / 错误；按 `ref` 二次确认归属（一次可能同时取多张图）；
+  ///   - 每片独立 base64 解码后按 `seq` 落位（**不是**把 base64 字符串相连）；
+  ///   - 收满 `total` 片即完成；坏片 / 缺片不猜，交给超时降级（调用方显示文字卡）。
+  ///
+  /// @throws BridgeErrorException 宿主拒绝（不存在 / 不支持 / 过大 / 档位不足）
+  /// @throws TimeoutException 旧宿主无 blob handler（静默丢弃）或链路异常
+  Future<Uint8List> requestBlob({required String ref, String? mime}) async {
+    final String rid = _nextRid();
+    final Object? fatal = _fatalError;
+    if (fatal != null) throw fatal;
+    final Completer<Uint8List> completer = Completer<Uint8List>();
+    // 分片落位表：键 = seq，值 = 该片原始字节
+    final Map<int, Uint8List> chunks = <int, Uint8List>{};
+    // 分片总数（以首片声明为准；后续不一致的坏片丢弃）
+    int? total;
+    late final StreamSubscription<WireFrame> subscription;
+    Timer? timer;
+    void finishError(Object error) {
+      if (!completer.isCompleted) completer.completeError(error);
+    }
+
+    subscription = _frames.stream.listen(
+      (WireFrame frame) {
+        if (completer.isCompleted) return;
+        if (frame is ErrFrame && frame.rid == rid) {
+          finishError(
+            BridgeErrorException(phase: 'request', code: frame.code, message: frame.msg),
+          );
+          return;
+        }
+        if (frame is! BlobDataFrame || frame.rid != rid || frame.ref != ref) return;
+        total ??= frame.total;
+        if (frame.total != total) return;
+        Uint8List bytes;
+        try {
+          bytes = frame.decodeChunk();
+        } on Object {
+          return; // 坏片跳过：等超时降级，不拿残缺字节冒充完整图
+        }
+        chunks[frame.seq] = bytes;
+        if (chunks.length != total) return;
+        // 收满：按 seq 顺序拼接（keys 已覆盖 [0,total)，但逐位取防未来改乱）
+        final BytesBuilder builder = BytesBuilder(copy: false);
+        for (int seq = 0; seq < total!; seq += 1) {
+          final Uint8List? part = chunks[seq];
+          if (part == null) return;
+          builder.add(part);
+        }
+        if (!completer.isCompleted) completer.complete(builder.takeBytes());
+      },
+      onError: (Object error) => finishError(error),
+    );
+    timer = Timer(_blobTimeout, () {
+      finishError(TimeoutException('等待图片字节超时（$_blobTimeout）'));
+    });
+    unawaited(
+      completer.future.whenComplete(() {
+        timer?.cancel();
+        unawaited(subscription.cancel());
+      }),
+    );
+    _send(buildBlobGetFrame(rid: rid, ref: ref, mime: mime).toWireJson());
+    return completer.future;
   }
 
   /// 订阅某会话并返回宿主立即推送的第一帧快照。

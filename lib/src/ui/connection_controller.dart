@@ -165,6 +165,9 @@ abstract interface class FilesApi {
   /// 读某根下某相对路径的文本。
   Future<FsFileFrame> loadFsFile({required int root, required String path});
 
+  /// 按 sha256 + mime 取图片附件字节（历史 / PC 图回看；走 blob 通道）。
+  Future<Uint8List> loadAttachmentBytes({required String ref, String? mime});
+
   /// 异常 → 用户可读的一句话（与所有页面同一翻译口）。
   String describeError(Object error);
 }
@@ -338,6 +341,12 @@ final class BridgeConnectionController extends ChangeNotifier
   @override
   Future<FsFileFrame> loadFsFile({required int root, required String path}) {
     return _requireClient().requestFsRead(root: root, path: path);
+  }
+
+  @override
+  Future<Uint8List> loadAttachmentBytes({required String ref, String? mime}) {
+    // 与文件面共用 `fs` 能力门：blob 是文件面的下一条通道，旧宿主无 handler 时按超时降级
+    return _requireClient().requestBlob(ref: ref, mime: mime);
   }
 
   /// 取一个**可发文件请求**的客户端（未连接 / 未声明能力即抛，由页面就地显示原因）。

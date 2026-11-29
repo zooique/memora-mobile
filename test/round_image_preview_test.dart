@@ -5,6 +5,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,9 +44,18 @@ Map<String, Object?> _round(List<Object?> attachments) => <String, Object?>{
   'assistantMessage': <String, Object?>{'content': '收到'},
 };
 
-Widget _host(Map<String, Object?> round, SentImageCache? cache) => MaterialApp(
+Widget _host(
+  Map<String, Object?> round,
+  SentImageCache? cache, {
+  Future<Uint8List> Function(String ref, String? mime)? loader,
+}) => MaterialApp(
   home: Scaffold(
-    body: RoundCard(round: round, sessionRole: 'Memora', imageCache: cache),
+    body: RoundCard(
+      round: round,
+      sessionRole: 'Memora',
+      imageCache: cache,
+      imageLoader: loader,
+    ),
   ),
 );
 
@@ -141,5 +151,46 @@ void main() {
     );
     expect(find.text('图片 a.jpg（本机未留存）'), findsOneWidget);
     expect(find.byType(Image), findsNothing);
+  });
+
+  testWidgets('缓存 miss + loader 命中 → 取回后显示图并写回缓存（blob 回看）', (
+    WidgetTester tester,
+  ) async {
+    final SentImageCache cache = SentImageCache();
+    final String sha = _hitSha();
+    await tester.pumpWidget(
+      _host(
+        _round(<Object?>[_imageRef(sha: sha, name: '历史图.jpg')]),
+        cache,
+        loader: (String ref, String? mime) async {
+          expect(ref, sha);
+          expect(mime, 'image/jpeg');
+          return base64.decode(_encoded);
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsOneWidget);
+    expect(cache.bytesFor(sha), isNotNull); // 取回即写回缓存，下次不再请求
+    expect(find.textContaining('本机未留存'), findsNothing);
+  });
+
+  testWidgets('loader 失败 → 显示宿主真因文字卡，不破图', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        _round(<Object?>[_imageRef(sha: _missSha, name: 'x.jpg')]),
+        SentImageCache(),
+        loader: (String ref, String? mime) async {
+          throw const BridgeErrorException(
+            phase: 'request',
+            code: 'forbidden',
+            message: '图片过大，暂不预览',
+          );
+        },
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNothing);
+    expect(find.text('图片 x.jpg（图片过大，暂不预览）'), findsOneWidget);
   });
 }

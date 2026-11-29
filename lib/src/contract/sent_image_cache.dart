@@ -1,15 +1,17 @@
-/// 手机本地发图留影（按 sha256 索引的字节投影缓存）
+/// 手机本地图片字节缓存（按 sha256 索引的字节投影缓存）
 ///
-/// 为什么键是 sha256：宿主 `imageIngest` 对「提案 base64 解码后的字节」跑 sha256
-/// 产出 `ImageRef.sha256`（唯一真相生产点）。手机对同一字节跑同一算法必得同一摘要，
-/// 所以快照里 `userMessage.attachments[].sha256` 就是本地缓存的天然查表键——
-/// 零协议改动、零宿主改动，也不需要手机回执里带 ref。
+/// 为什么键是 sha256：宿主 `imageIngest` 对图片字节跑 sha256 产出 `ImageRef.sha256`
+/// （唯一真相生产点）。手机对同一字节跑同一算法必得同一摘要，所以快照里
+/// `userMessage.attachments[].sha256` 就是本地缓存的天然查表键。
 ///
-/// 真值纪律：本缓存**只是显示投影**，不参与落盘判定。提案的 `sha256` 声明位保持为空，
-/// 这里算的摘要只进本地缓存，不上行、不冒充宿主真值；miss 即降级为文字卡，
-/// 不造空 src、不显示破图。
+/// 两条写入来源（同一条投影，同一条查表键）：
+///   1. 本机刚发出的图（`remember`，来自发送提案的字节）；
+///   2. 从宿主按需取回的历史 / PC 图（`rememberBytes`，来自 blob 通道）。
+/// 两者都只是**显示投影**，不参与落盘判定；宿主 `ImageRef` 仍是唯一真值。
 ///
-/// 生命周期：跟随 App 进程，按插入顺序保留最近 [maxSentImagePreviews] 张。
+/// 淘汰策略：**按总字节 32MB 的 LRU**（命中即刷新位次），而不是按张数——
+/// 一张大图和一张小图占用的内存天差地别，按张数封顶既可能爆内存、又可能过早丢图。
+/// 另设条目数上限兜底（防海量极小图把 map 撑大）。生命周期跟随 App 进程；
 /// 杀进程后缓存清空属预期——那一刻轮里的图降级为文字卡，诚实告知「本机未留存」。
 library;
 
@@ -20,21 +22,27 @@ import 'package:crypto/crypto.dart';
 
 import 'send_image.dart';
 
-/// 本地留影上限 = 20 轮 × 一轮上限 5 张（[maxSendImages]）。
-///
-/// 取窗口而非无限增长：手机只保留最近 60 轮历史，缓存跟着无限涨没有显示价值，
-/// 只会拖慢 App。淘汰按插入顺序（最旧先走），不按访问顺序——显示投影无需 LRU 精度。
-const int maxSentImagePreviews = 100;
+/// 缓存总字节上限（32MB）：约等于几十张压缩后图片，覆盖最近若干轮回看又不过度占内存。
+const int maxSentImageCacheBytes = 32 * 1024 * 1024;
 
-/// 已发送图片的本地字节投影缓存
+/// 缓存条目数上限（兜底）：防海量极小图把索引 map 撑大（不按字节计的隐性开销）。
+const int maxSentImageEntries = 500;
+
+/// 已发 / 已取回图片的本地字节投影缓存（LRU · 按总字节封顶）。
 final class SentImageCache {
-  /// 摘要 → 提案 base64（只存一份字符串，取用时再解码，避免内存里并存字节与文本）
-  final Map<String, String> _base64BySha = <String, String>{};
+  /// 摘要 → 原始字节（Map 字面量是 LinkedHashMap，天然保持插入顺序 = LRU 位次）
+  final Map<String, Uint8List> _bytesBySha = <String, Uint8List>{};
+
+  /// 当前占用总字节（淘汰判据；测试与诊断读口）
+  int _totalBytes = 0;
 
   /// 当前留影张数（测试与诊断读口，不参与渲染判据）
-  int get length => _base64BySha.length;
+  int get length => _bytesBySha.length;
 
-  /// 把刚发出的提案留影。
+  /// 当前占用总字节（测试与诊断读口，不参与渲染判据）
+  int get totalBytes => _totalBytes;
+
+  /// 把「刚发出的提案」留影。
   ///
   /// 坏 base64 / 空字节直接跳过：提案来自本端压缩，理论上不会发生；
   /// 真发生了也不能让一张坏图污染缓存、更不能让发送流程抛异常。
@@ -46,28 +54,44 @@ final class SentImageCache {
     } on Object {
       return;
     }
-    if (bytes.isEmpty) return;
-
-    final String sha = sha256.convert(bytes).toString();
-    // 同一张图重发：先删再插，刷新位次，避免重复占位挤掉别的图。
-    _base64BySha.remove(sha);
-    _base64BySha[sha] = proposal.base64;
-    while (_base64BySha.length > maxSentImagePreviews) {
-      _base64BySha.remove(_base64BySha.keys.first);
-    }
+    rememberBytes(sha256.convert(bytes).toString(), bytes);
   }
 
-  /// 按宿主 `ImageRef.sha256` 取字节；miss / 坏字节返回 null（调用方降级文字卡）。
+  /// 把「按 sha 取回的字节」留影（blob 通道的历史 / PC 图走这条）。
+  ///
+  /// 同一张图重复写入：先删旧值再从尾部插入，刷新 LRU 位次且不重复计字节。
+  void rememberBytes(String sha, Uint8List bytes) {
+    if (sha.isEmpty || bytes.isEmpty) return;
+    final Uint8List? old = _bytesBySha.remove(sha);
+    if (old != null) _totalBytes -= old.length;
+    _bytesBySha[sha] = bytes;
+    _totalBytes += bytes.length;
+    _evict();
+  }
+
+  /// 按 `ImageRef.sha256` 取字节；miss 返回 null（调用方降级文字卡）。
+  ///
+  /// 命中即移到末尾（真 LRU）：访问过的图不会被下一次写入优先淘汰。
   Uint8List? bytesFor(String sha) {
-    final String? encoded = _base64BySha[sha];
-    if (encoded == null) return null;
-    try {
-      return base64.decode(encoded);
-    } on Object {
-      return null;
-    }
+    final Uint8List? bytes = _bytesBySha.remove(sha);
+    if (bytes == null) return null;
+    _bytesBySha[sha] = bytes;
+    return bytes;
   }
 
   /// 清空留影（进程重启由系统完成；此处供测试隔离与将来手动清理使用）
-  void clear() => _base64BySha.clear();
+  void clear() {
+    _bytesBySha.clear();
+    _totalBytes = 0;
+  }
+
+  /// 从最旧开始逐出，直到总字节与条目数都在上限内。
+  void _evict() {
+    while (_bytesBySha.isNotEmpty &&
+        (_totalBytes > maxSentImageCacheBytes || _bytesBySha.length > maxSentImageEntries)) {
+      final String oldest = _bytesBySha.keys.first;
+      final Uint8List? removed = _bytesBySha.remove(oldest);
+      if (removed != null) _totalBytes -= removed.length;
+    }
+  }
 }

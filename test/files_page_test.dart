@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 import 'package:memora_mobile/src/ui/connection_controller.dart';
 import 'package:memora_mobile/src/ui/files_page.dart';
+import 'dart:typed_data';
 
 /// 假文件能力面（根一个、目录两层、文件是 Markdown）。
 final class _FakeFilesApi implements FilesApi {
@@ -55,6 +56,12 @@ final class _FakeFilesApi implements FilesApi {
 
   @override
   String describeError(Object error) => '读取失败：$error';
+
+  @override
+  Future<Uint8List> loadAttachmentBytes({required String ref, String? mime}) async {
+    // 文件页测试不涉及图片字节：返回空即视为不可用（页面不会调用到）
+    throw UnimplementedError('文件页测试不涉及图片字节');
+  }
 }
 
 /// 包一层 MaterialApp（页面自带 Scaffold，这里只提供导航与主题）。

@@ -129,7 +129,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   void dispose() {
     widget.controller.removeListener(_onChanged);
     _scroll.removeListener(_onScroll);
-    widget.controller.closeSession();
+    // 延后到本帧结束再关会话：closeSession() 会 _notify()，而此刻正处在
+    // `finalizeTree`（widget 树锁定期），监听者 HomeView.setState 会抛
+    // 「setState() called when widget tree was locked」。下一帧树已解锁，安全。
+    // 会话订阅本身留在 PC 侧，晚一帧关闭语义无差（重进会重新拉快照覆盖）。
+    final BridgeConnectionController controller = widget.controller;
+    WidgetsBinding.instance.addPostFrameCallback((_) => controller.closeSession());
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -405,6 +410,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                                     : RoundForm.self,
                                 // 已发图的本地留影（显示投影；宿主 ImageRef 仍是唯一真值）
                                 imageCache: widget.controller.sentImages,
+                                // 历史 / PC 图按需从宿主取字节（blob 通道）
+                                imageLoader: (String ref, String? mime) =>
+                                    widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
                                 // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
                                 onOpenChangedFile: (String path) {
                                   Navigator.of(context).push(
@@ -887,6 +895,7 @@ class RoundCard extends StatelessWidget {
     this.form = RoundForm.self,
     this.onOpenChangedFile,
     this.imageCache,
+    this.imageLoader,
   });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
@@ -910,6 +919,12 @@ class RoundCard extends StatelessWidget {
   /// 宿主落盘的 `ImageRef` 仍是唯一真值，本字段不参与任何判定。
   final SentImageCache? imageCache;
 
+  /// 历史 / PC 图按需取字节（blob 通道；null = 只显示文字卡，测试可注入假实现）。
+  ///
+  /// 与 [imageCache] 分工：缓存命中的图直接显示；miss 时才调本回调从宿主取，
+  /// 取回后写回 [imageCache]，后续同一张图不再请求。
+  final Future<Uint8List> Function(String ref, String? mime)? imageLoader;
+
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
     if (message is! Map<String, Object?>) return '';
@@ -920,8 +935,8 @@ class RoundCard extends StatelessWidget {
   /// 把用户消息的附件投影成缩略图或诚实文字卡。
   ///
   /// 只按 `sha256` 命中本地留影：位次 / 状态都不参与（宿主会拒收坏图，位次会错位）。
-  /// miss 时显示文件名文字卡——不造空 src、不显示破图，也不假装能点开加载
-  /// （blob 通道尚未实现，死按钮就是带伤）。
+  /// 未命中且有 [imageLoader] 时，由 [_AttachmentImage] 按需向宿主取字节（历史 / PC 图）；
+  /// 取不到 / 无 loader 时显示文字卡——不造空 src、不显示破图。
   List<Widget> _imagePreviews(Object? message, ColorScheme colors) {
     if (message is! Map<String, Object?>) return const <Widget>[];
     final Object? raw = message['attachments'];
@@ -934,24 +949,22 @@ class RoundCard extends StatelessWidget {
       final Object? nameValue = item['name'];
       final String name =
           nameValue is String && nameValue.isNotEmpty ? nameValue : '图片';
-      // 缓存未注入（旧调用点 / 测试）也走文字卡：轮里有附件却不显示 = 静默丢图。
-      final Uint8List? bytes = imageCache?.bytesFor(value);
+      final Object? mimeValue = item['mime'];
+      final String? mime =
+          mimeValue is String && mimeValue.isNotEmpty ? mimeValue : null;
       out.add(
         Padding(
           padding: const EdgeInsets.only(top: 6),
-          child: bytes == null
-              ? Text(
-                  '图片 $name（本机未留存）',
-                  style: TextStyle(fontSize: 12, color: colors.onPrimaryContainer),
-                )
-              : ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: SizedBox(
-                    width: 180,
-                    height: 140,
-                    child: Image.memory(bytes, fit: BoxFit.cover),
-                  ),
-                ),
+          child: _AttachmentImage(
+            // 键按 sha：同一张图在列表滚动 / 重建中复用同一个 State，不重复发起取字节
+            key: ValueKey<String>(value),
+            sha: value,
+            mime: mime,
+            name: name,
+            cache: imageCache,
+            loader: imageLoader,
+            textColor: colors.onPrimaryContainer,
+          ),
         ),
       );
     }
@@ -1353,3 +1366,121 @@ class _ChangedFilesListState extends State<_ChangedFilesList> {
     );
   }
 }
+
+/// 单张附件的懒加载缩略图（历史 / PC 图回看的显示单元）。
+///
+/// 数据来源：先查 [SentImageCache]（本机留影）；miss 且有 [loader] 时按 `sha256` + `mime`
+/// 经 blob 通道向宿主取字节，取回后写回缓存。取不到 / 无 loader / 超时 → 诚实文字卡。
+///
+/// 为什么是 stateful：取字节是异步的，文字卡与图之间要能切换；用 [ValueKey]（按 sha）保证
+/// 列表重建复用同一个 State，不会每帧重复发请求。
+class _AttachmentImage extends StatefulWidget {
+  const _AttachmentImage({
+    super.key,
+    required this.sha,
+    required this.mime,
+    required this.name,
+    required this.cache,
+    required this.loader,
+    required this.textColor,
+  });
+
+  /// 图片摘要（`ImageRef.sha256`；缓存键与取字节的 ref）。
+  final String sha;
+
+  /// 图片 MIME（取字节时用于定位扩展名；null = 未声明）。
+  final String? mime;
+
+  /// 展示名（文字卡用）。
+  final String name;
+
+  /// 本地字节缓存（可空：旧调用点 / 测试不注入时只能显示文字卡）。
+  final SentImageCache? cache;
+
+  /// 取字节回调（null = 只查缓存，miss 即文字卡）。
+  final Future<Uint8List> Function(String ref, String? mime)? loader;
+
+  /// 文字卡颜色（跟随气泡前景色）。
+  final Color textColor;
+
+  @override
+  State<_AttachmentImage> createState() => _AttachmentImageState();
+}
+
+/// [_AttachmentImage] 的状态：缓存命中直接出图；否则异步请求一次。
+class _AttachmentImageState extends State<_AttachmentImage> {
+  /// 已就绪的字节（缓存命中 / 取回成功）；null = 还没拿到。
+  Uint8List? _bytes;
+
+  /// 取不到时的诚实文案（null = 尚未失败）。
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final Uint8List? cached = widget.cache?.bytesFor(widget.sha);
+    if (cached != null) {
+      _bytes = cached;
+      return;
+    }
+    // 无 loader：不发起请求，直接记下文字卡原因（在 initState 里直接赋值，不调 setState）
+    if (widget.loader == null) {
+      _error = '本机未留存';
+      return;
+    }
+    _fetch();
+  }
+
+  /// 按需向宿主取字节；成功写回缓存。失败保留真因（宿主 msg）供文字卡显示。
+  Future<void> _fetch() async {
+    final Future<Uint8List> Function(String, String?)? loader = widget.loader;
+    // 调用前提：loader 非空（initState 已分流）；这里再判一次只为类型收窄
+    if (loader == null) return;
+    try {
+      final Uint8List bytes = await loader(widget.sha, widget.mime);
+      if (!mounted) return;
+      // 空字节按失败处理：不把空图当成功（Image.memory 会抛）
+      if (bytes.isEmpty) {
+        setState(() => _error = '图片为空');
+        return;
+      }
+      widget.cache?.rememberBytes(widget.sha, bytes);
+      setState(() => _bytes = bytes);
+    } on Object catch (err) {
+      if (!mounted) return;
+      setState(() => _error = _errorText(err));
+    }
+  }
+
+  /// 失败原因 → 用户可读文案（宿主真因优先，其次超时，最后兜底）。
+  String _errorText(Object err) {
+    if (err is BridgeErrorException && err.message != null && err.message!.isNotEmpty) {
+      return err.message!;
+    }
+    if (err is TimeoutException) return '加载超时，暂不预览';
+    return '本机未留存';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Uint8List? bytes = _bytes;
+    if (bytes != null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(6),
+        child: SizedBox(
+          width: 180,
+          height: 140,
+          child: Image.memory(bytes, fit: BoxFit.cover),
+        ),
+      );
+    }
+    final String? error = _error;
+    // 还没结果 = 加载中占位（与文字卡同尺寸，避免布局跳动）
+    final String text = error ?? '图片 ${widget.name} 加载中…';
+    return Text(
+      error == null ? text : '图片 ${widget.name}（$error）',
+      style: TextStyle(fontSize: 12, color: widget.textColor),
+    );
+  }
+}
+

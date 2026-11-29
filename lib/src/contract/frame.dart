@@ -17,6 +17,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'send_image.dart';
 
@@ -25,6 +26,7 @@ part 'rich_delta.dart';
 part 'command.dart';
 part 'handshake.dart';
 part 'fs.dart';
+part 'blob.dart';
 
 /// 所有已解析帧的共同基类。
 sealed class WireFrame {
@@ -102,6 +104,9 @@ WireFrame parseFrame(String rawJson) {
     case 'fs_read_ok':
       // 文本内容：缺 text / size 即违规（宿主构造点恒带）
       return FsFileFrame.fromEnvelope(decoded);
+    case 'blob_data':
+      // 图片字节分片：缺 seq / total / base64 即违规；手机逐片累积后拼接
+      return BlobDataFrame.fromEnvelope(decoded);
     case 'attention':
       // kind 缺失 = 契约违规（宿主 buildConfirmAttentionFrame 恒带 kind）。
       final kind = decoded['kind'];

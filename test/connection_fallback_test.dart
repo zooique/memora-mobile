@@ -12,6 +12,7 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memora_mobile/memora_mobile.dart';
@@ -307,6 +308,11 @@ final class _FakeBridge implements RemoteBridge {
 
   @override
   Future<FsFileFrame> requestFsRead({required int root, required String path}) {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<Uint8List> requestBlob({required String ref, String? mime}) {
     throw UnimplementedError();
   }
 
