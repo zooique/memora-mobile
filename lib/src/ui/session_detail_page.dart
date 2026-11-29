@@ -392,6 +392,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                                 form: _sid == widget.controller.assistantSid
                                     ? RoundForm.assistant
                                     : RoundForm.self,
+                                // 已发图的本地留影（显示投影；宿主 ImageRef 仍是唯一真值）
+                                imageCache: widget.controller.sentImages,
                                 // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
                                 onOpenChangedFile: (String path) {
                                   Navigator.of(context).push(
@@ -873,6 +875,7 @@ class RoundCard extends StatelessWidget {
     required this.sessionRole,
     this.form = RoundForm.self,
     this.onOpenChangedFile,
+    this.imageCache,
   });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
@@ -890,6 +893,12 @@ class RoundCard extends StatelessWidget {
   /// 测试可注入假回调，页面层换导航实现不牵动卡片。
   final ValueChanged<String>? onOpenChangedFile;
 
+  /// 已发图片的本地留影（null = 只渲染文字卡；测试可注入假缓存）。
+  ///
+  /// 只用于**显示**：快照里的 `attachments[].sha256` 是查表键，
+  /// 宿主落盘的 `ImageRef` 仍是唯一真值，本字段不参与任何判定。
+  final SentImageCache? imageCache;
+
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
     if (message is! Map<String, Object?>) return '';
@@ -897,10 +906,54 @@ class RoundCard extends StatelessWidget {
     return content is String ? content : '';
   }
 
+  /// 把用户消息的附件投影成缩略图或诚实文字卡。
+  ///
+  /// 只按 `sha256` 命中本地留影：位次 / 状态都不参与（宿主会拒收坏图，位次会错位）。
+  /// miss 时显示文件名文字卡——不造空 src、不显示破图，也不假装能点开加载
+  /// （blob 通道尚未实现，死按钮就是带伤）。
+  List<Widget> _imagePreviews(Object? message, ColorScheme colors) {
+    if (message is! Map<String, Object?>) return const <Widget>[];
+    final Object? raw = message['attachments'];
+    if (raw is! List<Object?>) return const <Widget>[];
+    final List<Widget> out = <Widget>[];
+    for (final Object? item in raw) {
+      if (item is! Map<String, Object?>) continue;
+      final Object? value = item['sha256'];
+      if (value is! String || value.isEmpty) continue;
+      final Object? nameValue = item['name'];
+      final String name =
+          nameValue is String && nameValue.isNotEmpty ? nameValue : '图片';
+      // 缓存未注入（旧调用点 / 测试）也走文字卡：轮里有附件却不显示 = 静默丢图。
+      final Uint8List? bytes = imageCache?.bytesFor(value);
+      out.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: bytes == null
+              ? Text(
+                  '图片 $name（本机未留存）',
+                  style: TextStyle(fontSize: 12, color: colors.onPrimaryContainer),
+                )
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: SizedBox(
+                    width: 180,
+                    height: 140,
+                    child: Image.memory(bytes, fit: BoxFit.cover),
+                  ),
+                ),
+        ),
+      );
+    }
+    return out;
+  }
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
     final String userText = _contentOf(round['userMessage']);
+    // 用户附件按 sha256 查本地留影：命中显示缩略图，miss 显示诚实文字卡。
+    // 不按位次对齐（宿主可能拒收某张图），不造空 src。
+    final List<Widget> imagePreviews = _imagePreviews(round['userMessage'], colors);
     final String assistantText = _contentOf(round['assistantMessage']);
     final bool truncated = round['truncated'] == true;
     final bool running = round['status'] == 'running';
@@ -935,7 +988,7 @@ class RoundCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          if (userText.isNotEmpty)
+          if (userText.isNotEmpty || imagePreviews.isNotEmpty)
             Align(
               // 用户气泡右对齐（微信 / PC 同心智）：提问靠右、回答靠左，一眼分清谁在说。
               // maxWidth 85%：留右侧空隙，长提问不铺满整屏（PC 用户气泡同档）。
@@ -950,11 +1003,18 @@ class RoundCard extends StatelessWidget {
                     color: colors.primaryContainer.withValues(alpha: 0.45),
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  // 用户气泡也用 SelectableText：长按可弹系统复制菜单，与助手正文同一套机制。
-                  // 不造自定义「长按复制按钮」——系统会出 Copy/Select all，自定义菜单是第二套并会与它打架。
-                  child: SelectableText(
-                    userText,
-                    style: const TextStyle(height: 1.45),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      // 用户气泡也用 SelectableText：长按可弹系统复制菜单，与助手正文同一套机制。
+                      // 不造自定义「长按复制按钮」——系统会出 Copy/Select all，自定义菜单是第二套并会与它打架。
+                      if (userText.isNotEmpty)
+                        SelectableText(
+                          userText,
+                          style: const TextStyle(height: 1.45),
+                        ),
+                      ...imagePreviews,
+                    ],
                   ),
                 ),
               ),

@@ -16,6 +16,7 @@ import 'package:flutter/foundation.dart';
 
 import '../contract/frame.dart';
 import '../contract/send_image.dart';
+import '../contract/sent_image_cache.dart';
 import '../contract/pairing_link.dart';
 import '../transport/bridge_client.dart';
 import '../transport/pairing_profile.dart';
@@ -166,6 +167,12 @@ final class BridgeConnectionController extends ChangeNotifier
 
   /// 档案存储（持久化真源）。
   final PairingProfileStore? store;
+
+  /// 已发图片的本地留影（显示投影，非协议真源；[sendPrompt] 成功后写入）。
+  ///
+  /// 宿主落盘的 `ImageRef` 仍是唯一真值；这里只让「刚发出的图」在本次进程内可见，
+  /// 杀进程后 miss 即降级文字卡，不造空 src。
+  final SentImageCache sentImages = SentImageCache();
 
   /// 连接工厂（唯一造连接的口子）。
   final RemoteBridgeFactory _sessionFactory;
@@ -624,6 +631,13 @@ final class BridgeConnectionController extends ChangeNotifier
       );
       // 宿主受理后由它推 status / 正文增量；这里不乐观改相位（不猜 PC 的裁决）
       client.sendRaw(frame.toWireJson());
+      // 仅帧成功交出后留影：按提案字节算摘要（与宿主 imageIngest 同一算法），
+      // 快照里 attachments[].sha256 到达时即可命中显示；不进协议、不冒充宿主真值。
+      if (images != null) {
+        for (final ImageProposal proposal in images) {
+          sentImages.remember(proposal);
+        }
+      }
       // 首条落定跟踪：只对本端新建会话生效（未 track 的 sid 探针直接早退）。
       //  与内核 SessionNamer 的 fire-and-forget 同口径 —— 不在发送当刻猜标题。
       _namingProbe.start(view.sid);

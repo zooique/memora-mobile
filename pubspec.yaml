@@ -25,6 +25,9 @@ dependencies:
   # 注意：其 styleSheet.fromTheme 收 SDK flutter/material 的 ThemeData，与本仓 material_ui
   # 同名类型不同源，故调用方不传 styleSheet、走包默认主题（不造第二份样式真源）。
   flutter_markdown_plus: ^1.0.12
+  # 本地发图留影的缓存键：与宿主 imageIngest 同一 sha256 算法（同字节必同摘要）。
+  # crypto 此前已是传递依赖，这里显式声明是因为缓存层直接 import 它。
+  crypto: ^3.0.3
   image: 4.3.0
   image_picker: ^1.2.4
   material_ui: ^1.1.0
