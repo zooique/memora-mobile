@@ -1,0 +1,229 @@
+# memora 手机端（Android APK）Release 流水线：打 tag → 门禁 → 出正式签名 APK → 挂 GitHub Release
+#
+# 触发：
+#   · 推送 `v*`（如 `v0.1.0`）—— 单轴常规形态；
+#   · 推送 `mobile@*`（如 `mobile@0.1.0`）—— 与宿主仓 host-release.yml 的 `vscode@*` 同形态，
+#     为将来「一仓多产物轴」预留（两者都按同一口径核对 pubspec 的 versionName）；
+#   · workflow_dispatch 手动预演：门禁全跑到打包为止，**不创建/更新 Release**（上传步有 if: push 闸）。
+#
+# 两道硬闸：
+#   ① tag 去掉 `v` / `mobile@` 前缀后，必须等于 pubspec.yaml 的 versionName（不含 `+构建号`）；
+#   ② 构建后用 apksigner verify --print-certs 断言证书 DN 不是 debug（CN=Android Debug），
+#      否则非零退出，绝不把 debug 签名的包挂上 Release。
+#
+# 镜像后门：本仓默认走国内镜像（阿里云 + 腾讯 gradle 发行版），GitHub runner 不在国内网，
+# 故这里用 GRADLE_MIRROR=global 切回官方仓库顺序，并在构建前把 wrapper 的 distributionUrl
+# 改回 services.gradle.org（只改 runner 上的工作副本，不改仓内文件）。国内自建 runner 时把
+# GRADLE_MIRROR 改为 cn 即可走原镜像路径。
+
+name: Mobile Release → GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+      - 'mobile@*'
+  workflow_dispatch:
+    inputs:
+      expected_version:
+        description: '可选：核对 pubspec.yaml 的 versionName（留空 = 只跑门禁）'
+        required: false
+        default: ''
+
+permissions:
+  # contents: write —— 创建 Release 并上传 APK asset 需要
+  contents: write
+
+env:
+  # 固定 Flutter 版本 = 本地基线 3.50.1（Dart 3.14.0），不用 channel: stable 浮动
+  FLUTTER_VERSION: '3.50.1'
+  # CI 走官方源（仓库顺序 + gradle 发行版来源，见文件头「镜像后门」）
+  GRADLE_MIRROR: global
+  # NDK 版本须与 flutter.ndkVersion 一致（3.50.1 → 28.2.13676358）；
+  # path_provider_android 传递引入的 jni / jni_flutter 需要 NDK + CMake 编译原生库
+  ANDROID_NDK_VERSION: '28.2.13676358'
+  ANDROID_CMAKE_VERSION: '3.22.1'
+
+jobs:
+  release:
+    name: 门禁 + 出 APK + 挂 Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17（Temurin）
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Flutter（固定版本 + pub cache）
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: 安装 Android SDK 组件（NDK + CMake + 平台/构建工具）
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "${ANDROID_HOME}" -path '*/cmdline-tools/*/bin/sdkmanager' | head -n1)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::找不到 sdkmanager，无法安装 NDK/CMake"; exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          "$SDKMANAGER" --install \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "cmake;${ANDROID_CMAKE_VERSION}" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: 缓存 Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: 切换 Gradle 发行版来源（镜像后门）
+        run: |
+          set -euo pipefail
+          F=android/gradle/wrapper/gradle-wrapper.properties
+          if [ "${GRADLE_MIRROR}" = "global" ]; then
+            ZIP=$(grep -E '^distributionUrl=' "$F" | sed 's#.*/##')
+            # 单引号段里的 \\ 由 sed 还原成一个 \，写出 properties 所需的 `https\://`
+            sed -i 's|^distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/'"$ZIP"'|' "$F"
+            echo "gradle 发行版 → $(grep -E '^distributionUrl=' "$F")"
+          fi
+
+      - name: 校验 tag 与 pubspec.yaml 版本一致
+        id: version
+        run: |
+          set -euo pipefail
+          PUB=$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n1)
+          VER_NAME=${PUB%%+*}
+          echo "pubspec version=${PUB}  versionName=${VER_NAME}"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            EXPECT="${{ github.event.inputs.expected_version }}"
+            if [ -n "$EXPECT" ] && [ "$EXPECT" != "$VER_NAME" ]; then
+              echo "::error::expected_version=${EXPECT} 与 pubspec versionName ${VER_NAME} 不一致"; exit 1
+            fi
+          else
+            TAG="${GITHUB_REF_NAME}"
+            TAG="${TAG#mobile@}"
+            TAG="${TAG#v}"
+            echo "tag=${GITHUB_REF_NAME} → 版本 ${TAG}"
+            if [ "$TAG" != "$VER_NAME" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} 的版本(${TAG}) 与 pubspec versionName(${VER_NAME}) 不一致，终止发布"
+              exit 1
+            fi
+          fi
+
+      - name: 安装 Flutter 依赖
+        run: flutter pub get
+
+      - name: 纯 Dart 一键校验（analyze + 契约/样本冒烟）
+        run: dart run tool/check_all.dart
+
+      - name: Flutter 组件测试
+        run: flutter test
+
+      - name: 还原 release keystore（Secret → 临时文件）
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "::error::缺少 Secret ANDROID_KEYSTORE_BASE64（keystore 的 base64，不分行）"; exit 1
+          fi
+          KS="$RUNNER_TEMP/memora-mobile-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS"
+          # 交给 Gradle 的 ANDROID_KEYSTORE_PATH 环境变量（build.gradle.kts 的环境变量回落）
+          echo "ANDROID_KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
+
+      - name: 构建 release APK（正式签名）
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        # --build-number 用 run_number：版本号单调递增，不依赖人记数（禁止手改 pubspec 的 +N）
+        run: flutter build apk --release --build-number "$GITHUB_RUN_NUMBER"
+
+      - name: 校验产物签名与版本（非 debug 证书）
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
+          CERTS=$("$APKSIGNER" verify --print-certs "$APK")
+          echo "$CERTS"
+          DN=$(printf '%s\n' "$CERTS" | grep 'Signer #1 certificate DN:' | head -n1)
+          if printf '%s' "$DN" | grep -q 'CN=Android Debug'; then
+            echo "::error::产物是 debug 签名（$DN）——发布链拒绝上传"; exit 1
+          fi
+
+          AAPT=$(find "${ANDROID_HOME}/build-tools" \( -name aapt -o -name aapt2 \) | sort -V | tail -n1)
+          BADGING=$("$AAPT" dump badging "$APK" | head -n1)
+          echo "$BADGING"
+          PKG=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VC=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          VN=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          echo "package=${PKG} versionCode=${VC} versionName=${VN}"
+          [ "$PKG" = "com.zooique.memora" ] || { echo "::error::包名不符：${PKG}"; exit 1; }
+          [ "$VN" = "${{ steps.version.outputs.version_name }}" ] || { echo "::error::versionName 不符：${VN}"; exit 1; }
+          [ "$VC" = "${GITHUB_RUN_NUMBER}" ] || { echo "::error::versionCode 不符：${VC}（期望 ${GITHUB_RUN_NUMBER}）"; exit 1; }
+
+      - name: 产物固定命名 + sha256
+        id: artifact
+        run: |
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version_name }}"
+          SRC=build/app/outputs/flutter-apk/app-release.apk
+          if [ ! -s "$SRC" ]; then
+            echo "::error::构建产物缺失或为空：$SRC"; exit 1
+          fi
+          DST="memora-mobile-${VER}.apk"
+          cp "$SRC" "$DST"
+          SHA=$(sha256sum "$DST" | cut -d' ' -f1)
+          echo "file=$DST" >> "$GITHUB_OUTPUT"
+          echo "name=$DST" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA"
+
+      # 幂等：Release 已存在则覆盖同名 asset 并刷新说明；否则创建。
+      # 手动预演（workflow_dispatch）到此为止：不创建/更新任何 Release。
+      - name: 上传 APK 到 GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          VER="${{ steps.version.outputs.version_name }}"
+          FILE="${{ steps.artifact.outputs.file }}"
+          NOTES=$(mktemp)
+          {
+            echo "> 产物：\`${{ steps.artifact.outputs.name }}\`"
+            echo "> sha256：\`${{ steps.artifact.outputs.sha256 }}\`"
+            echo ""
+            echo "安装：允许浏览器 / 文件管理器「安装未知应用」→ 下载 → 点击安装。"
+            echo "若手机装过旧 debug 包，请先卸载（同一包名只能有一个签名）。"
+            echo "需配合 VS Code 的 memora 插件使用（在设置页「远程控制」生成连接串）。"
+          } > "$NOTES"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG 已存在 → 覆盖同名 asset 并刷新说明"
+            gh release upload "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$NOTES"
+          else
+            echo "创建 Release $TAG"
+            gh release create "$TAG" "$FILE" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "memora 手机端 ${VER}" \
+              --notes-file "$NOTES" \
+              --generate-notes
+          fi
