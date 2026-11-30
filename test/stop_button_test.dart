@@ -11,7 +11,8 @@
 //   2. 相位 → 按钮显隐矩阵（唯一判据 = 订阅来的 `view.phase`）；
 //   3. 三种宿主反应：`ok` 静默等相位、`no_session` 本窗口文案、`forbidden` 既有权限文案；
 //   4. 本地防连点（同一轮只发一次，相位变化 / 3s 兜底后恢复）；
-//   5. 普通会话与宝会话走同一入口。
+//   5. 形态门：停止键只出现在工作会话；宝会话（`_sid == assistantSid`）恒不显示——
+//      宿主宝形态是脱手模型（`turnUiState` 的 assistant 分支无停止语义），手机不分叉。
 library;
 
 import 'dart:async';
@@ -249,30 +250,86 @@ void main() {
     });
   });
 
-  group('普通会话与宝会话同一入口', () {
-    for (final String sid in <String>['work-1', 'assist-1']) {
-      testWidgets('$sid：停止帧带本会话 sid', (WidgetTester tester) async {
-        final _StopBridge bridge = _StopBridge();
-        final BridgeConnectionController controller =
-            await _boot(tester, bridge, sid);
-        if (sid == 'assist-1') {
-          // 宝会话的额外入口（宝任务）不影响停止位；这里只声明身份
-          controller.assistantSid = 'assist-1';
-          controller.notifyListeners();
-          await tester.pump();
-        }
+  group('形态门：停止键只属于工作会话', () {
+    // 宿主 `turnUiState.deriveButtonSemantics` 的 assistant 分支恒 `pause:null`：
+    // 宝形态是「发送即脱手」的微信心智，没有停止入口。手机必须同语义，不能按相位一律出停止键。
+    const List<String> stoppablePhases = <String>[
+      'running',
+      'waiting',
+      'waiting-ask',
+      'waiting-pause',
+    ];
 
-        expect(find.byKey(_stopKey), findsOneWidget);
-        await tester.tap(find.byKey(_stopKey));
+    for (final String phase in stoppablePhases) {
+      testWidgets('宝会话 phase=$phase：无停止键，发送位仍在（不可发时禁用）',
+          (WidgetTester tester) async {
+        final BridgeConnectionController controller =
+            BridgeConnectionController(store: null);
+        // 先声明助手会话指针，再挂页面：页面按 `_sid == assistantSid` 判形态
+        controller.assistantSid = 'assist-1';
+        await tester.pumpWidget(_host(controller, 'assist-1'));
         await tester.pump();
 
-        expect(bridge.sent, hasLength(1));
-        final Map<String, Object?> sent =
-            jsonDecode(bridge.sent.single) as Map<String, Object?>;
-        expect(sent['kind'], 'stop');
-        expect(sent['sid'], sid);
+        controller.activeView = SessionView(
+          sid: 'assist-1',
+          phase: phase,
+          rounds: <Map<String, Object?>>[],
+        );
+        controller.notifyListeners();
+        await tester.pump();
+
+        expect(find.byKey(_stopKey), findsNothing, reason: '宝会话不渲染停止键');
+        // 发送位保留（运行中不可发 → 禁用，但语义仍是发送，不是停止）
+        expect(find.byIcon(Icons.send), findsOneWidget);
+        final IconButton sendButton =
+            tester.widget<IconButton>(find.ancestor(
+          of: find.byIcon(Icons.send),
+          matching: find.byType(IconButton),
+        ));
+        expect(sendButton.onPressed, isNull);
       });
     }
+
+    // 工作会话同一相位仍出停止键：防止「宝不显示」被误改成「都不显示」
+    for (final String phase in stoppablePhases) {
+      testWidgets('工作会话 phase=$phase：仍渲染停止键',
+          (WidgetTester tester) async {
+        final BridgeConnectionController controller =
+            BridgeConnectionController(store: null);
+        // assistantSid 指向另一条会话 ⇒ 本页是工作会话
+        controller.assistantSid = 'assist-1';
+        await tester.pumpWidget(_host(controller, 'work-1'));
+        await tester.pump();
+
+        controller.activeView = SessionView(
+          sid: 'work-1',
+          phase: phase,
+          rounds: <Map<String, Object?>>[],
+        );
+        controller.notifyListeners();
+        await tester.pump();
+
+        expect(find.byKey(_stopKey), findsOneWidget);
+        expect(find.byIcon(Icons.send), findsNothing);
+      });
+    }
+  });
+
+  group('工作会话停止帧', () {
+    testWidgets('work-1：停止帧带本会话 sid', (WidgetTester tester) async {
+      final _StopBridge bridge = _StopBridge();
+      await _boot(tester, bridge, 'work-1');
+
+      expect(find.byKey(_stopKey), findsOneWidget);
+      await tester.tap(find.byKey(_stopKey));
+      await tester.pump();
+
+      expect(bridge.sent, hasLength(1));
+      final Map<String, Object?> sent =
+          jsonDecode(bridge.sent.single) as Map<String, Object?>;
+      expect(sent['kind'], 'stop');
+      expect(sent['sid'], 'work-1');
+    });
   });
 }
 

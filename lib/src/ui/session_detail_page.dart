@@ -27,7 +27,10 @@ import 'dispatch_session_card.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
 import 'files_page.dart';
 
-/// 停止键可用性判据（**唯一真源 = 订阅来的 `view.phase`**）。
+/// 停止键的**相位**判据（唯一真源 = 订阅来的 `view.phase`）。
+///
+/// ⚠️ 本函数只回答「相位上是否可停」，**不回答「这是不是宝会话」**：宝形态按宿主语义
+/// 没有运行时（脱手模型），调用点必须再叠加形态门（见 build 里 `canStop` 的判据）。
 ///
 /// 为什么不用 `runningIds` / `lastOutcome`：前者是派发清单的拉取快照、后者是上一轮结果，
 /// 都不能回答「这一轮现在是否还在跑」；用它们会让停止键在错误时机出现 / 消失。
@@ -274,6 +277,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   ///
   /// 草稿页没有视图，可发条件只看连接与建会话是否在途；
   /// 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答。
+  ///
+  /// 宝会话运行中同样禁用发送（不因形态放行）：宿主 PC 端宝形态的「连发」走
+  /// `agent.interject()` 排队，但远程桥的 `interject` 尚未接入（`remoteBridge.handleCommand`
+  /// 对未接入命令回 `forbidden`，`send` 在 `running` 相位按相位表回 `busy`）。
+  /// 没有已通的排队通路就放开输入，只会让每条消息都吃到 `busy` 错误——不伪装能力。
   bool _canSend(bool connected, SessionView? view) =>
       connected &&
       !_creating &&
@@ -778,8 +786,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             enabled: _canSend(connected, view),
             hint: _inputHint(view, connected),
             onSend: _send,
-            // 停止键的唯一判据就是订阅来的相位（不读 runningIds / lastOutcome）
-            canStop: isStoppablePhase(view?.phase),
+            // 停止键只在**工作会话**出现：宝形态按宿主语义是脱手模型（`turnUiState`
+            // 的 assistant 分支 `pause:null`，只有发送语义），不暴露停止入口。
+            // 形态判据 = 宿主下发的 assistantSid（与本页派活卡 / 宝任务入口同一事实），
+            // 不用 session 摘要的 `origin:'hosted'`——那是宝派发出去的工作会话来源，不是宝本体。
+            canStop: !isAssistantSession && isStoppablePhase(view?.phase),
             stopping: _stopping,
             onStop: _stop,
             onPick: _canSend(connected, view) ? _onPick : null,
@@ -1876,7 +1887,8 @@ class _InputBar extends StatelessWidget {
   /// 发送回调。
   final Future<void> Function() onSend;
 
-  /// 是否把发送位换成停止键（判据由页面按 `view.phase` 给出）。
+  /// 是否把发送位换成停止键（判据 = 页面按 `view.phase` + 会话形态给出；
+  /// 宝会话恒为 false——宿主宝形态没有运行时，只有工作会话才有停止）。
   final bool canStop;
 
   /// 停止请求是否在途（本地防连点；不是相位真源）。
