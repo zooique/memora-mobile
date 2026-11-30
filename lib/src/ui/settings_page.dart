@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
 import 'connection_controller.dart';
+import 'intro_page.dart';
 
 /// 设置页。
 class SettingsPage extends StatefulWidget {
@@ -96,6 +97,18 @@ class _SettingsPageState extends State<SettingsPage> {
       case BridgeConnectionStatus.failed:
         return '连接失败';
     }
+  }
+
+  /// 打开 App 介绍页。
+  ///
+  /// 「说明」卡片是唯一入口：不新增第二个并列说明入口（主仓发版方案 §三 的口径），
+  /// 卡片本身就是摘要，点进详情页看完整说明与地址。
+  void _openIntro() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => const IntroPage(),
+      ),
+    );
   }
 
   @override
@@ -253,21 +266,44 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ),
           const SizedBox(height: 12),
+          // 「说明」卡片：整卡可点，进介绍页（摘要留在卡面，详情与地址在详情页）。
+          // clipBehavior 必须开，否则 InkWell 的水波纹会画出卡片圆角。
           Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text('说明', style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 8),
-                  Text(
-                    '手机端可以：看会话列表、进会话看轮次与流式输出、发提示词、处理审批卡。'
-                    '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认；'
-                    '每台手机独立身份，最多登记 3 台，PC 侧可单独撤销任意一台。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
-                  ),
-                ],
+            key: const ValueKey<String>('settings-about-entry'),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _openIntro,
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            '说明',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        // 右箭头是「能点进去」的显式信号，避免摘要卡被当成纯文本。
+                        Icon(Icons.chevron_right, color: colors.outline),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '手机端可以：看会话列表、进会话看轮次与流式输出、发提示词、处理审批卡。'
+                      '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认；'
+                      '每台手机独立身份，最多登记 3 台，PC 侧可单独撤销任意一台。',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '查看用途、插件版本要求、配对步骤与下载地址',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.primary),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
