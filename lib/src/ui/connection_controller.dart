@@ -69,6 +69,13 @@ String describeRemoteCode(String code, String? message) {
 /// 更早的历史 PC 同样不下发（PC 也截断到 60 轮）——手机不另造「懒加载」协议帧。
 const int MOBILE_RECENT_ROUNDS = 60;
 
+/// 停止请求被宿主回 `no_session` 时的专用文案。
+///
+/// 不能复用 [describeRemoteCode] 里列表面的 `no_session`（「会话已不存在，回列表刷新」）：
+/// 停止的 `no_session` 表达的是「本窗口没有装配这个会话」，会话可能仍在别的窗口运行，
+/// 引导用户去刷新列表会掩盖真实原因（宿主 `routeStopCommand` 的 `not-here` 语义）。
+const String stopNoSessionNotice = '本窗口没有这个会话在运行';
+
 /// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
 ///
 /// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
@@ -300,6 +307,12 @@ final class BridgeConnectionController extends ChangeNotifier
 
   /// 当前连接（未连接 = null）。
   RemoteBridge? _client;
+
+  /// 最近一次停止请求的 rid（只做请求-应答相关，不承担「是否在跑」的判定）。
+  ///
+  /// 宿主 `stop` 成功不回 ack，只推相位增量；只有被拒绝时才回带同 rid 的 `err`。
+  /// 用它把 `err` 认成「停止失败」并换成停止专用文案；相位可用性仍只看 `view.phase`。
+  String? _pendingStopRid;
 
   /// 帧订阅（连接建立后挂上；断开 / 重连时取消）。
   StreamSubscription<WireFrame>? _frameSub;
@@ -606,6 +619,8 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 失败不抛出：错误写进 [SessionView.error]，详情页照常渲染（空态 + 原因），
   /// 不让「进会话」变成点了没反应。
   Future<void> openSession(String sid) async {
+    // 换会话后旧的停止请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
+    _pendingStopRid = null;
     activeView = SessionView(
       sid: sid,
       phase: 'idle',
@@ -713,6 +728,39 @@ final class BridgeConnectionController extends ChangeNotifier
       return true;
     } on Object catch (sendError) {
       view.error = describeError(sendError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 请求停止某会话在本窗口的运行（`cmd.kind:'stop'`，独立控制路由）。
+  ///
+  /// 为什么不走「等待回执」：宿主 `handleCommand` 对成功停止只回推一次相位更新
+  /// （`pushUpdate`），**不回 `cmd_ok`**；只有被拒绝时才发带 `rid` 的 `err`。
+  /// 因此本方法只负责把帧交给宿主，成败以随后的 [SessionView.phase] / `error` 为准：
+  ///   - `ok`（含 `settled` 幂等成功）：不弹成功提示、不乐观改相位；
+  ///   - `no_session`：在 `_onFrame` 里换成 [stopNoSessionNotice]（本窗口未装配）；
+  ///   - `forbidden`：复用既有权限文案（`describeRemoteCode`）。
+  ///
+  /// @param sid 发起页面代表的会话 id；与当前视图不一致时拒绝发送（防止停错会话）
+  /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
+  Future<bool> stopSession(String sid) async {
+    final SessionView? view = activeView;
+    final RemoteBridge? client = _client;
+    if (view == null || client == null || view.sid != sid) return false;
+    try {
+      final StopCommandFrame frame = buildStopCommandFrame(
+        rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+        sid: sid,
+      );
+      client.sendRaw(frame.toWireJson());
+      // 只登记 rid 供失败回执认领；不记阶段、不改 view.phase（真源仍是宿主帧）
+      _pendingStopRid = frame.rid;
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (stopError) {
+      view.error = describeError(stopError);
       _notify();
       return false;
     }
@@ -951,6 +999,8 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<void> _closeClient() async {
     // 连接没了，在途的标题探查也失效：静默撤销，不用过期列表覆盖新连接的事实
     _namingProbe.cancelAll();
+    // 停止请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
+    _pendingStopRid = null;
     await _frameSub?.cancel();
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
@@ -1028,7 +1078,14 @@ final class BridgeConnectionController extends ChangeNotifier
         // 水位不可补：重拉快照（不拿旧数据冒充最新）
         unawaited(openSession(view.sid));
       case ErrFrame err when err.sid == view.sid:
-        view.error = _describeCode(err.code, err.msg);
+        // 停止的拒绝回执带请求 rid：`no_session` 在停止面是「本窗口未装配」，
+        // 与列表面的「会话已删除」不是同一件事，必须换文案（不引导用户去刷新列表）。
+        final bool isStopReply =
+            _pendingStopRid != null && err.rid == _pendingStopRid;
+        if (isStopReply) _pendingStopRid = null;
+        view.error = isStopReply && err.code == 'no_session'
+            ? stopNoSessionNotice
+            : _describeCode(err.code, err.msg);
       default:
         return;
     }

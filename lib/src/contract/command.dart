@@ -78,6 +78,44 @@ final class SendCommandFrame extends WireFrame {
   });
 }
 
+/// 构造一条 `stop` 上行命令（停止某会话在本窗口的运行）。
+///
+/// 契约真源：宿主 `remoteBridgeProtocol.ts` 的 `CmdFrame`（`p` 可省略）+
+/// `remoteCommandParse.ts` 的 `stop` 分支（无业务载荷，只按 `sid` 定址）+
+/// `remoteCommandRouter.routeStopCommand`（`stop` 列恒放行，`settled` 幂等成功，
+/// `not-here` → `no_session`）。本层只拼形状，不预判相位（相位归宿主真值表）。
+///
+/// 为什么不下发 `p`：宿主对 `stop` 一律忽略载荷，写一个空对象只会造出「载荷语义」
+/// 的假象，让后来的人以为手机能通过载荷表达第二套停止条件。
+StopCommandFrame buildStopCommandFrame({
+  required String rid,
+  required String sid,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  return StopCommandFrame(rid: rid, sid: sid);
+}
+
+/// `stop` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class StopCommandFrame extends WireFrame {
+  const StopCommandFrame({required this.rid, required this.sid});
+
+  /// 上行请求 id（宿主拒绝时按它回执；成功不回 ack，只推相位增量）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'stop',
+  });
+}
+
 /// 构造一条 `confirm_answer` 上行帧（M3 审批回执）。
 ///
 /// `requestId` 必须来自已解析的 [ConfirmAttentionFrame.requestId]；调用方若传空串，

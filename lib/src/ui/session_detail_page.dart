@@ -27,6 +27,22 @@ import 'dispatch_session_card.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
 import 'files_page.dart';
 
+/// 停止键可用性判据（**唯一真源 = 订阅来的 `view.phase`**）。
+///
+/// 为什么不用 `runningIds` / `lastOutcome`：前者是派发清单的拉取快照、后者是上一轮结果，
+/// 都不能回答「这一轮现在是否还在跑」；用它们会让停止键在错误时机出现 / 消失。
+///
+/// 相位有两套词表（见 [_PhaseBar]）：快照给 `waiting`，状态增量给 `waiting-ask` /
+/// `waiting-pause`。三者都是「会话仍活跃」，同一逻辑态不能因帧来源不同而显隐不同，
+/// 故一并视为可停。
+///
+/// `confirm-pending` 明确不显示：宿主此时 abort 能让本轮收场，但审批条目没有取消入口，
+/// 会留到回答或 30 分钟超时——此时停止是「停不彻底」的假动作，不给用户这个按钮。
+bool isStoppablePhase(String? phase) => switch (phase) {
+  'running' || 'waiting' || 'waiting-ask' || 'waiting-pause' => true,
+  _ => false,
+};
+
 /// 会话详情页。
 ///
 /// 两种入口共用一个页面（避免把输入区 / 轮次渲染复制成两份）：
@@ -125,6 +141,15 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 草稿页是否正在建会话（在途时禁用输入，避免重复点击建出多个空会话）。
   bool _creating = false;
 
+  /// 停止键的本地防连点标记（**不是**「是否在跑」的第二份真源）。
+  ///
+  /// 只表示「这次点击已经发出、还在等宿主反应」：相位离开可停态即复位；
+  /// 宿主若迟迟不推相位帧，用 [_stopCooldown] 兜底复位，避免按钮永久变灰。
+  bool _stopping = false;
+
+  /// 防连点兜底计时器（3s；宿主不推相位时不让停止键永久禁用）。
+  Timer? _stopCooldown;
+
   /// 是否仍是草稿页（没有 sid = 宿主上还没有这个会话）。
   bool get _isDraft => _sid.isEmpty;
 
@@ -177,6 +202,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     );
     _input.dispose();
     _scroll.dispose();
+    _stopCooldown?.cancel();
     super.dispose();
   }
 
@@ -216,6 +242,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         // 没有派活原文 / 目标轮不在当前窗口：停在最新轮（打开会话的默认行为）。
         _scrollToBottom(animated: false);
       }
+    }
+    // 相位已离开可停态（宿主受理停止后推帧）：解除防连点，按钮随显隐判据一起消失
+    if (_stopping && !isStoppablePhase(view?.phase)) {
+      _stopCooldown?.cancel();
+      _stopCooldown = null;
+      _stopping = false;
     }
     setState(() {});
   }
@@ -264,6 +296,32 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _pendingImages = <ImageProposal>[];
     if (mounted) setState(() {});
     _scrollToBottom();
+  }
+
+  /// 点击停止键：只把 `cmd.stop` 交给宿主，不做乐观状态变更。
+  ///
+  /// 可用性已在按钮侧按 [isStoppablePhase] 判过；这里再判一次是防「点击与相位帧赛跑」时
+  /// 把停止发到已经收场的会话上（宿主虽然幂等，但没必要发）。
+  /// 成功不弹提示：PC 会推相位帧，按钮随相位消失就是最好的回执。
+  Future<void> _stop() async {
+    if (_stopping) return;
+    final SessionView? view = _sessionView();
+    if (view == null || !isStoppablePhase(view.phase)) return;
+    setState(() => _stopping = true);
+    final bool handed = await widget.controller.stopSession(_sid);
+    if (!mounted) return;
+    if (!handed) {
+      // 发送失败（未连接 / 帧构造失败）：失败原因已由控制器写进 error，允许立即重试
+      setState(() => _stopping = false);
+      return;
+    }
+    // 相位通常随后就到并在 _onChanged 复位；这里是「宿主不推帧」的兜底
+    if (!_stopping) return;
+    _stopCooldown?.cancel();
+    _stopCooldown = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      setState(() => _stopping = false);
+    });
   }
 
   /// 打开宝任务页；返回后按本页 sid 重新订阅。
@@ -685,6 +743,10 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             enabled: _canSend(connected, view),
             hint: _inputHint(view, connected),
             onSend: _send,
+            // 停止键的唯一判据就是订阅来的相位（不读 runningIds / lastOutcome）
+            canStop: isStoppablePhase(view?.phase),
+            stopping: _stopping,
+            onStop: _stop,
             onPick: _canSend(connected, view) ? _onPick : null,
             pendingImages: _pendingImages,
             onRemoveImage: (int index) {
@@ -1494,7 +1556,7 @@ class RoundCard extends StatelessWidget {
   }
 }
 
-/// 底部输入条（发送按钮 + 提示词输入）。
+/// 底部输入条（发送 / 停止按钮 + 提示词输入）。
 class _InputBar extends StatelessWidget {
   /// 构造输入条。
   const _InputBar({
@@ -1502,6 +1564,9 @@ class _InputBar extends StatelessWidget {
     required this.enabled,
     required this.hint,
     required this.onSend,
+    required this.canStop,
+    required this.stopping,
+    required this.onStop,
     required this.onPick,
     required this.pendingImages,
     required this.onRemoveImage,
@@ -1518,6 +1583,15 @@ class _InputBar extends StatelessWidget {
 
   /// 发送回调。
   final Future<void> Function() onSend;
+
+  /// 是否把发送位换成停止键（判据由页面按 `view.phase` 给出）。
+  final bool canStop;
+
+  /// 停止请求是否在途（本地防连点；不是相位真源）。
+  final bool stopping;
+
+  /// 点击停止键。
+  final Future<void> Function() onStop;
 
   /// 「＋」选择回调（null = 当前不可选，按钮置灰）。
   final Future<void> Function()? onPick;
@@ -1585,11 +1659,29 @@ class _InputBar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton.filled(
-                  onPressed: enabled ? () => onSend() : null,
-                  icon: const Icon(Icons.send),
-                  tooltip: '发送',
-                ),
+                // 发送位：会话活跃时换成方形停止键（与 PC 心智一致、拇指可达）；
+                // 待审批 / 空闲 / 已收场仍保留发送位（按原判据禁用），不额外长按钮。
+                if (canStop)
+                  IconButton.filled(
+                    key: const ValueKey<String>('session-stop-button'),
+                    onPressed: stopping ? null : () => onStop(),
+                    icon: const Icon(Icons.stop),
+                    tooltip: '停止本轮',
+                    style: IconButton.styleFrom(
+                      backgroundColor: colors.error,
+                      foregroundColor: colors.onError,
+                      // 方形圆角而非圆形：一眼区分「停止」与「发送」两个动作
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  )
+                else
+                  IconButton.filled(
+                    onPressed: enabled ? () => onSend() : null,
+                    icon: const Icon(Icons.send),
+                    tooltip: '发送',
+                  ),
               ],
             ),
           ],
