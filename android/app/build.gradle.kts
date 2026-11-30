@@ -86,14 +86,6 @@ android {
             signingConfig = signingConfigs.getByName("release")
         }
     }
-
-    lint {
-        // AGP 9.3.1 的 CommentDetector 在 JDK 17 下会抛 NoSuchMethodError（java.util.List.removeLast，
-        // 该 API 到 JDK 21 才进 java.util.List）⇒ release 的 lintVitalAnalyze 崩在依赖的 Java 文件上。
-        // 只关这项检查不够（detector 仍会遍历文件），故 release 构建不跑 lintVital；
-        // 这是规避 lint 工具自身 bug，不是掩盖本项目代码问题；日常 lint 仍可在 IDE / 手动任务里跑。
-        checkReleaseBuilds = false
-    }
 }
 
 // 只在真正要构建 release 产物时校验（`flutter run` / debug 构建不因缺 keystore 被误伤）。

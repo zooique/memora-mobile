@@ -52,11 +52,14 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
-      - name: 安装 JDK 17（Temurin）
+      # JDK 21：AGP 9.3.1 的 lint 在 JDK 17 下会抛 NoSuchMethodError（java.util.List.removeLast，
+      # 该 API 到 JDK 21 才进 java.util.List），release 的 lintVitalAnalyze 直接崩；
+      # 升 21 后可在保留 checkReleaseBuilds 的前提下构建（本机 2026-12-01 已验证）。
+      - name: 安装 JDK 21（Temurin）
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: 安装 Flutter（固定版本 + pub cache）
         uses: subosito/flutter-action@v2
