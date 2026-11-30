@@ -107,6 +107,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 天然不会漂移；两者同在 [_send] 成功回执后一次性清空，生命周期对齐。
   List<ImageProposal> _pendingImages = <ImageProposal>[];
 
+  /// 引用快照（单槽，页面本地态）：文本快照，不落盘、不下发、不进协议。
+  ///
+  /// 再引用 = 覆盖；发送成功 / 点 ✕ / 离开本页即清空。切会话天然清空——
+  /// 每个会话一个 [SessionDetailPage] 实例，State 不跨会话复用。
+  String _quoteText = '';
+
   /// 滚动控制器（打开定位、发送后、一键到底共用同一份位置与目标读取点）。
   final ScrollController _scroll = ScrollController();
 
@@ -277,6 +283,22 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               !view.isConfirmPending &&
               !view.hasQuestions));
 
+  /// 写入引用快照（单槽：再引用覆盖，空串不建立快照）。
+  ///
+  /// 所有引用入口共用这一个出口——快照只认文本，不认来源；
+  /// 谁引用都落到同一枚胶囊，避免两套引用状态漂移。
+  void _setQuote(String text) {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+    setState(() => _quoteText = trimmed);
+  }
+
+  /// 清空引用快照（胶囊 ✕）。
+  void _clearQuote() {
+    if (_quoteText.isEmpty) return;
+    setState(() => _quoteText = '');
+  }
+
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
   Future<void> _send() async {
     if (_isDraft) {
@@ -287,12 +309,15 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     // sendPrompt 读的是控制器单槽 activeView，绕过本页守卫就会发到别人的 sid。
     if (_sessionView() == null) return;
     final bool sent = await widget.controller.sendPrompt(
-      _input.text,
+      // 引用块在**发送时**才拼进文本（不写回控制器）：避免组字期改选区，
+      // 也让「改主意」只需点 ✕ 清快照，不必从输入框里删引用行。
+      composeQuotedMessage(_quoteText, _input.text),
       _pendingImages,
     );
     if (!sent) return;
-    // 成功才清空：文本与图片同一时点复位，不存在「图发了但 chip 还在」的漂移态。
+    // 成功才清空：文本 / 引用 / 图片同一时点复位，不存在「发了但胶囊还在」的漂移态。
     _input.clear();
+    _quoteText = '';
     _pendingImages = <ImageProposal>[];
     if (mounted) setState(() {});
     _scrollToBottom();
@@ -407,11 +432,15 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     // 先订阅拿到视图，再发首条消息（控制器 sendPrompt 依赖 activeView）
     await widget.controller.openSession(created.sid);
     if (!mounted) return;
-    final bool sent = await widget.controller.sendPrompt(text, _pendingImages);
+    final bool sent = await widget.controller.sendPrompt(
+      composeQuotedMessage(_quoteText, text),
+      _pendingImages,
+    );
     if (!mounted) return;
     setState(() => _creating = false);
     if (!sent) return;
     _input.clear();
+    _quoteText = '';
     _pendingImages = <ImageProposal>[];
     _scrollToBottom();
   }
@@ -558,6 +587,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       // 历史 / PC 图按需从宿主取字节（blob 通道）
       imageLoader: (String ref, String? mime) =>
           widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
+      // 引用快照出口：助手「引用此回答」上报文本，页面持一个单槽（再引用覆盖）。
+      // 按钮是否出现由卡片按 form 判定（仅宝形态），这里不重复分叉。
+      onQuoteAssistant: _setQuote,
       // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
       onOpenChangedFile: (String path) {
         Navigator.of(context).push(
@@ -749,6 +781,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             onStop: _stop,
             onPick: _canSend(connected, view) ? _onPick : null,
             pendingImages: _pendingImages,
+            quotedText: _quoteText,
+            onRemoveQuote: _clearQuote,
             onRemoveImage: (int index) {
               setState(
                 () => _pendingImages = <ImageProposal>[
@@ -1149,6 +1183,38 @@ String _roundChainText(String userText, List<String> assistantSegments) {
   return parts.join('\n\n');
 }
 
+/// 引用胶囊摘要的可见字符上限（与插件端 `quoteDraft.SUMMARY_MAX` 同值）。
+///
+/// 摘要只负责「认得出是哪条」；全文仍在 tooltip / 快照里，截断不丢内容。
+const int _QUOTE_SUMMARY_MAX = 24;
+
+/// 引用快照摘要：首行 trim，超限截断加省略号。
+///
+/// 多行引用时首行往往不是语义主体，所以摘要只是**可见性**投影，绝不回写快照。
+String _quoteSummary(String text) {
+  final String firstLine = text.trim().split(RegExp(r'\r?\n')).first;
+  return firstLine.length > _QUOTE_SUMMARY_MAX
+      ? '${firstLine.substring(0, _QUOTE_SUMMARY_MAX)}…'
+      : firstLine;
+}
+
+/// 把引用快照与用户输入拼成最终发送文本（与 PC `quoteDraft.consumeFor` 同口径）。
+///
+/// 引用块**每行**都加 `> `：Markdown blockquote 要求逐行前缀，只给首行加会让
+/// 第二行起掉出引用块混进正文。块与原文之间空一行；引用为空 ⇒ 原样返回；
+/// 原文为空 ⇒ 只发引用块（不补多余空行）。纯函数，UI 与测试共用同一实现。
+String composeQuotedMessage(String quotedText, String userText) {
+  final String quote = quotedText.trim();
+  if (quote.isEmpty) return userText;
+  final String block = quote
+      .replaceAll('\r\n', '\n')
+      .split('\n')
+      .map((String line) => '> $line')
+      .join('\n');
+  if (userText.trim().isEmpty) return block;
+  return '$block\n\n$userText';
+}
+
 /// 宝内部种子的发送者名（与宿主 `shared/constants.ts` 的 `INTERNAL_SEED_SENDER` **逐字同值**）。
 ///
 /// 为什么必须镜像而不是自造标记：宿主已用这一个判据让「实时回声」与「历史重放」两路同时
@@ -1220,6 +1286,7 @@ class RoundCard extends StatelessWidget {
     this.onOpenChangedFile,
     this.imageCache,
     this.imageLoader,
+    this.onQuoteAssistant,
   });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
@@ -1248,6 +1315,13 @@ class RoundCard extends StatelessWidget {
   /// 与 [imageCache] 分工：缓存命中的图直接显示；miss 时才调本回调从宿主取，
   /// 取回后写回 [imageCache]，后续同一张图不再请求。
   final Future<Uint8List> Function(String ref, String? mime)? imageLoader;
+
+  /// 「引用此回答」回调（拿到本轮全部助手正文；null = 不建该按钮）。
+  ///
+  /// 仅宝形态（[RoundForm.assistant]）渲染该按钮：工作会话是工程操作面，
+  /// 不挂「引用回答」；判据仍是 [form]，调用方传 null 只是一道冗余保险。
+  /// 回调只上报文本快照，状态（单槽 / 覆盖 / 清空）由页面持有。
+  final ValueChanged<String>? onQuoteAssistant;
 
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
@@ -1314,6 +1388,12 @@ class RoundCard extends StatelessWidget {
       ..._assistantSegments(round['assistantLog']),
       if (assistantText.isNotEmpty) assistantText,
     ];
+    // 「引用此回答」的文本快照 = 本轮全部助手段（前序 + 末段），空行分隔。
+    // 与整链复制同源，但**不含用户提问**——引用的语义是「引用这类气泡的正文」。
+    final String answerText = assistantSegments
+        .map((String segment) => segment.trim())
+        .where((String segment) => segment.isNotEmpty)
+        .join('\n\n');
     // 截断信号是**对象**（宿主 `trimRound` 的计数），不是布尔——按对象读，读不到即未裁剪。
     final ({int processEvents, int assistantLog})? truncated =
         _truncatedCounts(round['truncated']);
@@ -1508,9 +1588,10 @@ class RoundCard extends StatelessWidget {
               onOpenChangedFile: onOpenChangedFile,
             ),
           ],
-          // 底栏：左对齐成组 [复制整链] [时间]，与 PC roundFooterView 的「操作 + 时间」同源。
-          // 时间取本轮起点 ts（round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
-          // ts 缺失 / 非法只显示复制按钮，不拿当前时间冒充。
+          // 底栏：左对齐成组 [复制整链]（宝形态再加 [引用此回答]）[时间]，
+          // 与 PC roundFooterView 的「操作 + 时间」同源。时间取本轮起点 ts
+          // （round.createdAt），格式 HH:MM 本地时区（PC fmtTime 同口径）；
+          // ts 缺失 / 非法只显示操作按钮，不拿当前时间冒充。
           if (chainText.isNotEmpty || clock != null) ...<Widget>[
             // 底栏间距两种形态共用：真机反馈工作会话与宝会话应对齐，间距是滚动/布局职责，
             // 不是会话形态职责——不分叉就是少一处判据。
@@ -1520,23 +1601,23 @@ class RoundCard extends StatelessWidget {
               children: <Widget>[
                 if (chainText.isNotEmpty)
                   // 复制动作单点：两种形态共用同一个 onTap。
-                  // 不用 IconButton：Material3 的 minimumSize 会覆盖 tightFor，按钮实际占
-                  // 28 宽，图标居中后缝隙不可控。Tooltip + GestureDetector + Padding(4)
-                  // 让视觉宽=图标宽（左内缩 4），同时保留 24×24 点击热区。
-                  Tooltip(
-                    message: '复制整轮问答',
-                    child: GestureDetector(
-                      onTap: () =>
-                          Clipboard.setData(ClipboardData(text: chainText)),
-                      child: Padding(
-                        padding: const EdgeInsets.all(4),
-                        child: Icon(
-                          Icons.copy_outlined,
-                          size: 16,
-                          color: colors.outline,
-                        ),
-                      ),
-                    ),
+                  _CardIconButton(
+                    key: const ValueKey<String>('round-copy-chain'),
+                    tooltip: '复制整轮问答',
+                    icon: Icons.copy_outlined,
+                    color: colors.outline,
+                    onTap: () =>
+                        Clipboard.setData(ClipboardData(text: chainText)),
+                  ),
+                // 引用此回答（仅宝形态）：插在复制与时间之间，与 PC assistant 底栏同序。
+                // 没有正文（生成中 / 空回答）时不建按钮——引用空串没有意义。
+                if (isAssistant && onQuoteAssistant != null && answerText.isNotEmpty)
+                  _CardIconButton(
+                    key: const ValueKey<String>('round-quote-answer'),
+                    tooltip: '引用此回答',
+                    icon: Icons.format_quote,
+                    color: colors.outline,
+                    onTap: () => onQuoteAssistant!(answerText),
                   ),
                 // 图标与时间留一点缝（6px）：不紧贴死也不散开。
                 if (clock != null) const SizedBox(width: 2),
@@ -1550,6 +1631,124 @@ class RoundCard extends StatelessWidget {
               ],
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 卡片内的小图标动作（Tooltip + 24×24 点击热区 + 16px 图标）。
+///
+/// 为什么不用 IconButton：Material3 的 minimumSize 会覆盖 tightFor，按钮实际占 28 宽，
+/// 图标居中后缝隙不可控。Tooltip + GestureDetector + Padding(4) 让视觉宽 = 图标宽
+/// （左右各内缩 4），点击热区仍为 24×24；卡片内的图标动作共用同一份度量。
+class _CardIconButton extends StatelessWidget {
+  /// 构造图标动作。
+  const _CardIconButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  /// 无障碍 / 长按提示文案（测试也按它定位）。
+  final String tooltip;
+
+  /// 图标。
+  final IconData icon;
+
+  /// 图标颜色（视觉弱化到 outline）。
+  final Color color;
+
+  /// 点击动作。
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Icon(icon, size: 16, color: color),
+        ),
+      ),
+    );
+  }
+}
+
+/// 输入区上方的引用胶囊：「引用：首行摘要」+ ✕。
+///
+/// 外观刻意与 `@path` 文件引用区分：文件引用是**插进输入框的纯文本指针**（`@路径`），
+/// 本胶囊是**文本快照**（发送时展开为 `> ` 引用块），不落盘、不下发、单槽覆盖。
+/// 用 tertiary 容器 + 引号图标 + 「引用：」前缀，一眼分清两种「引用」。
+class _QuoteCapsule extends StatelessWidget {
+  /// 构造引用胶囊。
+  const _QuoteCapsule({
+    super.key,
+    required this.text,
+    required this.onRemove,
+  });
+
+  /// 快照原文（摘要截断 / 全文 tooltip 都从这里取）。
+  final String text;
+
+  /// 移除快照（清空单槽，不碰输入框文本）。
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme colors = theme.colorScheme;
+    final String summary = _quoteSummary(text);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 3, 3, 3),
+      decoration: BoxDecoration(
+        color: colors.tertiaryContainer.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: colors.tertiary.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            Icons.format_quote,
+            size: 14,
+            color: colors.onTertiaryContainer,
+          ),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Tooltip(
+              // 摘要被截断时，全文仍可从这里读到（与 PC quoteDraft 的 title 同口径）。
+              message: text,
+              child: Text(
+                '引用：$summary',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: colors.onTertiaryContainer,
+                ),
+              ),
+            ),
+          ),
+          Tooltip(
+            message: '移除引用',
+            child: InkWell(
+              key: const ValueKey<String>('quote-capsule-remove'),
+              onTap: onRemove,
+              customBorder: const CircleBorder(),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  Icons.close,
+                  size: 14,
+                  color: colors.onTertiaryContainer,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1570,6 +1769,8 @@ class _InputBar extends StatelessWidget {
     required this.onPick,
     required this.pendingImages,
     required this.onRemoveImage,
+    required this.quotedText,
+    required this.onRemoveQuote,
   });
 
   /// 输入框控制器。
@@ -1602,6 +1803,12 @@ class _InputBar extends StatelessWidget {
   /// 移除某张待发图片（按位次）。
   final void Function(int index) onRemoveImage;
 
+  /// 引用快照（空串 = 无引用；唯一读口在页面 State，本组件只展示）。
+  final String quotedText;
+
+  /// 移除引用快照（清单槽，不碰输入框文本）。
+  final VoidCallback onRemoveQuote;
+
   @override
   Widget build(BuildContext context) {
     final ColorScheme colors = Theme.of(context).colorScheme;
@@ -1612,11 +1819,26 @@ class _InputBar extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(top: BorderSide(color: colors.outlineVariant)),
         ),
-        // Column 外层：附件预览在上、原输入 Row 在下，避免「＋」挤掉 Expanded 宽度。
+        // Column 外层：引用胶囊 / 附件预览在上、原输入 Row 在下，
+        // 避免「＋」挤掉 Expanded 宽度。
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
+            // 引用胶囊在输入框**上方**，不进输入框文本：快照与输入是两条通道，
+            // 混进文本会让用户误以为引用可以随手编辑，且中文输入法组字期改写文本会抢选区。
+            if (quotedText.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: _QuoteCapsule(
+                    key: const ValueKey<String>('quote-capsule'),
+                    text: quotedText,
+                    onRemove: onRemoveQuote,
+                  ),
+                ),
+              ),
             if (pendingImages.isNotEmpty)
               SizedBox(
                 height: 64,

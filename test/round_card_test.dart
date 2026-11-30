@@ -64,6 +64,7 @@ Widget _host(
   String? sessionRole,
   RoundForm form = RoundForm.self,
   ValueChanged<String>? onOpenChangedFile,
+  ValueChanged<String>? onQuoteAssistant,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -72,6 +73,7 @@ Widget _host(
         sessionRole: sessionRole,
         form: form,
         onOpenChangedFile: onOpenChangedFile,
+        onQuoteAssistant: onQuoteAssistant,
       ),
     ),
   );
@@ -229,6 +231,55 @@ void main() {
     expect(find.byTooltip('复制整轮问答'), findsOneWidget);
   });
 
+  testWidgets('「引用此回答」只在宝形态出现，工作会话不挂引用按钮',
+      (WidgetTester tester) async {
+    final Map<String, Object?> round = _round(assistantText: '回答正文');
+
+    // 宝形态：按钮出现，点击回传本轮全部助手正文（前序段 + 末段，空行分隔）。
+    final List<String> quoted = <String>[];
+    await tester.pumpWidget(_host(
+      round,
+      form: RoundForm.assistant,
+      onQuoteAssistant: quoted.add,
+    ));
+    expect(find.byTooltip('引用此回答'), findsOneWidget);
+    await tester.tap(find.byTooltip('引用此回答'));
+    expect(quoted, <String>['回答正文']);
+
+    // 工作会话：即便注入了回调也不建按钮（判据是 form，不是回调是否存在）。
+    await tester.pumpWidget(_host(round, onQuoteAssistant: quoted.add));
+    expect(find.byTooltip('引用此回答'), findsNothing);
+  });
+
+  testWidgets('「引用此回答」覆盖暂停-续跑的全部助手段（不含用户提问）',
+      (WidgetTester tester) async {
+    final List<String> quoted = <String>[];
+    await tester.pumpWidget(_host(
+      _round(
+        assistantText: '最后一段',
+        assistantLog: <Object?>[
+          <String, Object?>{'content': '第一段'},
+          <String, Object?>{'content': '第二段'},
+        ],
+      ),
+      form: RoundForm.assistant,
+      onQuoteAssistant: quoted.add,
+    ));
+    await tester.tap(find.byTooltip('引用此回答'));
+    expect(quoted, <String>['第一段\n\n第二段\n\n最后一段']);
+  });
+
+  testWidgets('生成中（无正文）不建「引用此回答」：空引用没有意义',
+      (WidgetTester tester) async {
+    final List<String> quoted = <String>[];
+    await tester.pumpWidget(_host(
+      _round(),
+      form: RoundForm.assistant,
+      onQuoteAssistant: quoted.add,
+    ));
+    expect(find.byTooltip('引用此回答'), findsNothing);
+  });
+
   testWidgets('底栏间距两种形态对齐：图标与时间留一点缝，左侧内缩一点',
       (WidgetTester tester) async {
     final Map<String, Object?> round = _round(
@@ -241,10 +292,30 @@ void main() {
 
     // 用卡片正文左缘作基准：底栏图标应内缩一点点（不是贴死，也不是工作会话原样的大缝）。
     for (final RoundForm form in RoundForm.values) {
-      await tester.pumpWidget(_host(round, form: form));
-      final double iconLeft = tester.getTopLeft(find.byIcon(Icons.copy_outlined)).dx;
+      // 宝形态注入引用回调，让「引用此回答」真的建出来（真实页面恒注入）；
+      // 否则助手底栏会退回「复制 + 时间」，测不到新增按钮后的间距。
+      await tester.pumpWidget(
+        _host(round, form: form, onQuoteAssistant: (String _) {}),
+      );
+      // 底栏最后一个动作：宝形态多一枚「引用此回答」，它才是紧邻时间的那个。
+      final Finder lastAction = form == RoundForm.assistant
+          ? find.byKey(const ValueKey<String>('round-quote-answer'))
+          : find.byKey(const ValueKey<String>('round-copy-chain'));
+      final Finder copyIcon = find.descendant(
+        of: find.byKey(const ValueKey<String>('round-copy-chain')),
+        matching: find.byIcon(Icons.copy_outlined),
+      );
+      // 度量图标本体（不是 Tooltip 外框）：图标应离卡片左缘 4px（Padding 内缩）。
+      final double iconLeft = tester.getTopLeft(copyIcon).dx;
       final double gap = tester.getTopLeft(clockFinder).dx -
-          tester.getTopRight(find.byIcon(Icons.copy_outlined)).dx;
+          tester.getTopRight(find.descendant(
+            of: lastAction,
+            matching: find.byIcon(
+              form == RoundForm.assistant
+                  ? Icons.format_quote
+                  : Icons.copy_outlined,
+            ),
+          )).dx;
       expect(gap, inInclusiveRange(4, 10),
           reason: '$form 图标与时间留一点缝（6px），不紧贴死也不散开');
       expect(iconLeft, greaterThan(0),
