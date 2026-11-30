@@ -50,13 +50,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # JDK 21：AGP 9.3.1 的 lint 在 JDK 17 下会抛 NoSuchMethodError（java.util.List.removeLast，
       # 该 API 到 JDK 21 才进 java.util.List），release 的 lintVitalAnalyze 直接崩；
       # 升 21 后可在保留 checkReleaseBuilds 的前提下构建（本机 2026-12-01 已验证）。
       - name: 安装 JDK 21（Temurin）
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -70,14 +70,20 @@ jobs:
       - name: 安装 Android SDK 组件（NDK + CMake + 平台/构建工具）
         run: |
           set -euo pipefail
+          # ubuntu-latest 的默认 SDK 路径；ANDROID_HOME 未导出时兜底，并显式传给后续步骤
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           SDKMANAGER="$(command -v sdkmanager || true)"
           if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER=$(find "${ANDROID_HOME}" -path '*/cmdline-tools/*/bin/sdkmanager' | head -n1)
+            SDKMANAGER=$(find "$ANDROID_HOME" -path '*/cmdline-tools/*/bin/sdkmanager' | head -n1 || true)
           fi
           if [ -z "$SDKMANAGER" ]; then
             echo "::error::找不到 sdkmanager，无法安装 NDK/CMake"; exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >/dev/null
+          # yes 会在 sdkmanager 退出后收到 SIGPIPE，pipefail 下会把整步判失败，故临时关闭并吞掉该退出码
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          set -o pipefail
           "$SDKMANAGER" --install \
             "ndk;${ANDROID_NDK_VERSION}" \
             "cmake;${ANDROID_CMAKE_VERSION}" \
