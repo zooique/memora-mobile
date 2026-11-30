@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'process_timeline.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
+import 'assistant_tasks_page.dart';
 import 'attachment_picker.dart';
 import 'connection_controller.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
@@ -105,6 +106,17 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 是否仍是草稿页（没有 sid = 宿主上还没有这个会话）。
   bool get _isDraft => _sid.isEmpty;
 
+  /// 本页可渲染的会话视图（唯一读口）。
+  ///
+  /// 控制器只有一份单槽 [BridgeConnectionController.activeView]，会被别的详情页覆盖。
+  /// 不比对 sid 就会把别的会话的轮次 / 相位画到本页，输入也会发到别人的 sid。
+  /// 只有 activeView 的 sid 与本页 `_sid` 一致才算数，其余一律按「未载入」处理。
+  SessionView? _sessionView() {
+    final SessionView? view = widget.controller.activeView;
+    if (_isDraft || view == null || view.sid != _sid) return null;
+    return view;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -134,7 +146,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     // 「setState() called when widget tree was locked」。下一帧树已解锁，安全。
     // 会话订阅本身留在 PC 侧，晚一帧关闭语义无差（重进会重新拉快照覆盖）。
     final BridgeConnectionController controller = widget.controller;
-    WidgetsBinding.instance.addPostFrameCallback((_) => controller.closeSession());
+    // 带上本页 sid：控制器单槽 activeView 可能已被任务页里的详情覆盖，
+    // 无条件关闭会清掉别人的视图（见 connection_controller.closeSession 注释）。
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => controller.closeSession(_sid),
+    );
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -152,7 +168,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       final String? landed = widget.controller.titleFor(_sid);
       if (landed != null && landed != _title) _title = landed;
     }
-    final SessionView? view = widget.controller.activeView;
+    final SessionView? view = _sessionView();
     if (view != null &&
         view.rounds.isNotEmpty &&
         _bottomSnappedSid != view.sid) {
@@ -193,6 +209,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       await _createAndSend();
       return;
     }
+    // 视图已被别的会话覆盖（还没重新订阅回来）时不发：
+    // sendPrompt 读的是控制器单槽 activeView，绕过本页守卫就会发到别人的 sid。
+    if (_sessionView() == null) return;
     final bool sent = await widget.controller.sendPrompt(
       _input.text,
       _pendingImages,
@@ -203,6 +222,25 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _pendingImages = <ImageProposal>[];
     if (mounted) setState(() {});
     _scrollToBottom();
+  }
+
+  /// 打开宝任务页；返回后按本页 sid 重新订阅。
+  ///
+  /// 任务页里的详情会占用控制器单槽 activeView，关闭时把它清空；
+  /// 回到本页必须重新拉一次本页快照（不新增第二份视图状态）。
+  Future<void> _openAssistantTasks() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) =>
+            AssistantTasksPage(controller: widget.controller),
+      ),
+    );
+    if (!mounted || _sid.isEmpty) return;
+    // 只看了任务列表、没进任务详情 ⇒ 本页视图还在，不需要重拉（避免闪一次加载态）。
+    if (_sessionView() != null) return;
+    // 重新订阅后允许再做一次「落地即贴底」：本页 State 没销毁，旧标记会挡住定位。
+    _bottomSnappedSid = '';
+    unawaited(widget.controller.openSession(_sid));
   }
 
   /// 处理「＋」弹窗选择：文件引用插入输入框，图片加入待发列表。
@@ -331,7 +369,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final SessionView? view = widget.controller.activeView;
+    final SessionView? view = _sessionView();
     final bool connected =
         widget.controller.status == BridgeConnectionStatus.connected;
     final ColorScheme colors = Theme.of(context).colorScheme;
@@ -362,6 +400,17 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               ),
           ],
         ),
+        actions: <Widget>[
+          // 宝任务入口只在「本页就是宝会话」时出现：别的会话没有宝的派发语义。
+          // 判据用当前 _sid（草稿页建会话后会更新）与宿主下发的 assistantSid 同一事实。
+          if (widget.controller.assistantSid != null &&
+              _sid == widget.controller.assistantSid)
+            IconButton(
+              onPressed: _openAssistantTasks,
+              icon: const Icon(Icons.task_alt),
+              tooltip: '宝任务',
+            ),
+        ],
       ),
       body: Column(
         children: <Widget>[

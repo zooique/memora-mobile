@@ -612,7 +612,14 @@ final class BridgeConnectionController extends ChangeNotifier
   }
 
   /// 关闭会话详情（停止渲染；订阅留在 PC 侧，重进会重新拉快照覆盖）。
-  void closeSession() {
+  ///
+  /// 必须带 sid 校验：单槽 [activeView] 可能已被别的详情页换成新会话。
+  /// 离开旧页时若无条件清空，会把新页刚打开的视图一起清掉（返回后永久转圈）。
+  /// 只有「要关的正是当前这份视图」才清——旧页迟到 / 无关的 close 降级为 no-op。
+  ///
+  /// @param sid 发起关闭的页面所代表的会话 id
+  void closeSession(String sid) {
+    if (activeView?.sid != sid) return;
     activeView = null;
     _notify();
   }

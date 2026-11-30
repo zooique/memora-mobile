@@ -13,10 +13,12 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
+import 'connection_chip.dart';
 import 'connection_controller.dart';
 import 'files_page.dart';
 import 'session_detail_page.dart';
 import 'session_groups.dart';
+import 'session_tile.dart';
 
 /// 主页视图（由 `HomePage` 持有控制器并注入导航回调）。
 class HomeView extends StatefulWidget {
@@ -174,7 +176,7 @@ class _HomeViewState extends State<HomeView> {
               icon: const Icon(Icons.folder_outlined),
               tooltip: '工作区文件',
             ),
-          _ConnectionChip(
+          ConnectionChip(
             status: controller.status,
             // 只展示档案真源里的当前地址：命中端点的顺序提升由控制器写回 profile，
             // 这里不另存 lastGood / 不按 host 猜「LAN 还是公网」。
@@ -216,7 +218,7 @@ class _HomeViewState extends State<HomeView> {
                 const _EmptyGroup()
               else
                 ...current.map(
-                  (SessionSummary item) => _SessionTile(
+                  (SessionSummary item) => SessionTile(
                     session: item,
                     onTap: () => _openSession(item.sessionId, item.title),
                   ),
@@ -236,87 +238,6 @@ class _HomeViewState extends State<HomeView> {
           }
         },
         child: const Icon(Icons.add),
-      ),
-    );
-  }
-}
-
-/// 连接状态胶囊（点它进设置；如实显示四态，不把「连接中」写成「已连接」）。
-///
-/// 已连接时多显示一行当前端点：用户据此判断走的是局域网还是公网，
-/// 排查「换网后连不上」时不必再翻设置页。
-class _ConnectionChip extends StatelessWidget {
-  /// 构造状态胶囊。
-  const _ConnectionChip({
-    required this.status,
-    required this.endpoint,
-    required this.onTap,
-  });
-
-  /// 当前连接状态。
-  final BridgeConnectionStatus status;
-
-  /// 当前档案地址（`host:port`；未导入档案时 null）。
-  final String? endpoint;
-
-  /// 点击回调（进设置）。
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final (String label, Color color) = switch (status) {
-      BridgeConnectionStatus.connected => ('已连接', Colors.green),
-      BridgeConnectionStatus.connecting => ('连接中', Colors.orange),
-      BridgeConnectionStatus.failed => ('连接失败', Colors.red),
-      BridgeConnectionStatus.idle => ('未连接', Colors.grey),
-    };
-    // 只有已连接才展示端点：连接中 / 失败时地址可能正在切换或已不可用，
-    // 此时展示错误文案（含已尝试地址）比一个不再代表的地址更有用。
-    final String? shownEndpoint = status == BridgeConnectionStatus.connected
-        ? endpoint
-        : null;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        // AppBar 横向空间有限：长主机名截断，不让状态胶囊把标题挤没
-        constraints: const BoxConstraints(maxWidth: 160),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: color,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(label, style: TextStyle(color: color, fontSize: 12)),
-              ],
-            ),
-            if (shownEndpoint != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 14, top: 1),
-                child: Text(
-                  shownEndpoint,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: color, fontSize: 10),
-                ),
-              ),
-          ],
-        ),
       ),
     );
   }
@@ -450,107 +371,6 @@ class _EmptyGroup extends StatelessWidget {
       ),
     );
   }
-}
-
-/// 会话行（带待审批角标）。
-class _SessionTile extends StatelessWidget {
-  /// 构造会话行。
-  const _SessionTile({required this.session, required this.onTap});
-
-  /// 会话摘要（宿主下发）。
-  final SessionSummary session;
-
-  /// 点击进入详情。
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final ColorScheme colors = Theme.of(context).colorScheme;
-    final int pending = session.pendingConfirmCount ?? 0;
-    // 待审批优先，「最近结果」让位：有活要你批时，历史结果不该抢注意力
-    final (String, Color)? outcome = pending > 0
-        ? null
-        : _outcomeLabel(session.lastOutcome, colors);
-    return Card(
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        title: Text(
-          session.title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        // 副行只放「人能读的时间 + 已发生的结果」；消息条数不上屏（见 _outcomeLabel 注释）
-        subtitle: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(_humanTime(session.updatedAt)),
-            if (outcome != null) ...<Widget>[
-              const SizedBox(width: 8),
-              Container(
-                width: 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: outcome.$2,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                outcome.$1,
-                style: TextStyle(color: outcome.$2, fontSize: 12),
-              ),
-            ],
-          ],
-        ),
-        trailing: pending > 0
-            ? Badge(
-                // 角标是「有活要你批」的唯一提示：未订阅该会话也能看到
-                label: Text('$pending'),
-                backgroundColor: colors.error,
-                child: Icon(Icons.chevron_right, color: colors.outline),
-              )
-            : Icon(Icons.chevron_right, color: colors.outline),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
-/// 把宿主下发的 ISO 时间转成人能读的相对时间。
-///
-/// 宿主原样透传 ISO 8601（如 `2026-11-28T00:37:48.430Z`），直接上屏等于把机器格式摊给人。
-/// 解析失败返回原串——宿主将来换格式时至少不丢信息、不崩。
-String _humanTime(String iso) {
-  final DateTime? at = DateTime.tryParse(iso)?.toLocal();
-  if (at == null) return iso;
-  final DateTime now = DateTime.now();
-  final Duration age = now.difference(at);
-  if (age.isNegative || age.inMinutes < 1) return '刚刚';
-  if (age.inHours < 1) return '${age.inMinutes} 分钟前';
-  // 按「自然日」分档，而不是按小时差——23:50 与次日 00:10 相差 20 分钟，该显示「昨天」
-  final DateTime today = DateTime(now.year, now.month, now.day);
-  final DateTime day = DateTime(at.year, at.month, at.day);
-  final int days = today.difference(day).inDays;
-  final String hm =
-      '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
-  if (days == 0) return '今天 $hm';
-  if (days == 1) return '昨天 $hm';
-  if (at.year == now.year) return '${at.month}月${at.day}日';
-  return '${at.year}年${at.month}月${at.day}日';
-}
-
-/// 最近一轮结果的展示标签（**已发生**的结果，不代表当前是否在跑）。
-///
-/// 取值真源 = 宿主 `lastOutcome`；未知取值不显示（不猜、不新增枚举）。
-/// 刻意不造「进行中」：`SessionSummary` 没有相位字段，那个事实只在订阅后的
-/// `SessionView.phase` 里——用上一轮结果冒充当前状态就是假事实。
-(String, Color)? _outcomeLabel(String? outcome, ColorScheme colors) {
-  return switch (outcome) {
-    'completed' => ('已完成', colors.primary),
-    'interrupted' => ('已中断', colors.error),
-    'unsettled' => ('未收场', colors.outline),
-    _ => null,
-  };
 }
 
 /// 空列表态：区分「没连上」与「PC 上真的没有会话」。
