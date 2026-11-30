@@ -1028,6 +1028,13 @@ final class BridgeConnectionController extends ChangeNotifier
   void _onFrame(WireFrame frame) {
     // ── 跨会话：待审批数（主页角标的唯一更新点）──
     switch (frame) {
+      case SessionListOkFrame list:
+        // 非请求触发的列表帧：宿主在派活清单 / 运行集合变化时主动重推，
+        // 与首连 / 下拉刷新走同一落盘口，已渲染的派活卡即时更新运行态（不重建页面）。
+        // 这里只做帧分发——**不**登记 / 消费任何「等这条列表」的请求状态：
+        // 在途 `requestSessionList` 的应答配对仍由传输层按 rid 处理，本层不替它认领。
+        _applySessionList(list);
+        _notify();
       case ConfirmAttentionFrame attention:
         // 只保证角标「亮」，不猜数量：宿主 attention 帧无 count，覆盖会把准确值改坏
         // （精确值来自列表刷新 / 快照里的 pendingConfirmCount）
