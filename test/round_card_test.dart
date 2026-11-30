@@ -65,6 +65,7 @@ Widget _host(
   RoundForm form = RoundForm.self,
   ValueChanged<String>? onOpenChangedFile,
   ValueChanged<String>? onQuoteAssistant,
+  ValueChanged<String>? onQuoteUser,
 }) {
   return MaterialApp(
     home: Scaffold(
@@ -74,6 +75,7 @@ Widget _host(
         form: form,
         onOpenChangedFile: onOpenChangedFile,
         onQuoteAssistant: onQuoteAssistant,
+        onQuoteUser: onQuoteUser,
       ),
     ),
   );
@@ -105,7 +107,7 @@ void main() {
     expect(bubble.right, closeTo(screenWidth, 1.0));
   });
 
-  testWidgets('底栏显示本轮起点时间 HH:MM（本地时区），且排在助手正文之后', (WidgetTester tester) async {
+  testWidgets('轮底栏显示本轮起点时间 HH:MM（本地时区），且排在助手正文之后', (WidgetTester tester) async {
     // UTC 时间戳：本地时区为 GMT+8 的机器上应显示 18:05，不受格式化实现里取本地时区影响。
     await tester.pumpWidget(
       _host(_round(
@@ -116,11 +118,14 @@ void main() {
     final DateTime local = DateTime.parse('2026-11-28T10:05:00.000Z').toLocal();
     final String expected =
         '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-    expect(find.text(expected), findsOneWidget);
+    // 时间出现两处：用户气泡 footer + 轮底栏（与 PC 同构），两处都取同一本轮起点 ts。
+    expect(find.text(expected), findsNWidgets(2));
+    expect(find.byKey(const ValueKey<String>('user-clock')), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('round-clock')), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text(expected)).dy,
+      tester.getTopLeft(find.byKey(const ValueKey<String>('round-clock'))).dy,
       greaterThan(tester.getBottomLeft(find.byType(MarkdownBody)).dy),
-      reason: '时间底栏必须排在助手正文之后',
+      reason: '轮底栏时间必须排在助手正文之后',
     );
   });
 
@@ -280,15 +285,94 @@ void main() {
     expect(find.byTooltip('引用此回答'), findsNothing);
   });
 
+  testWidgets('用户气泡 footer：复制本条 / 引用此气泡 / 时间，且在 SelectableText 外',
+      (WidgetTester tester) async {
+    String? written;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (MethodCall call) async {
+        if (call.method == 'Clipboard.setData') {
+          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+
+    final Map<String, Object?> round = _round(
+      assistantText: '助手回答',
+      createdAt: '2026-11-28T10:05:00.000Z',
+    );
+    final DateTime local = DateTime.parse('2026-11-28T10:05:00.000Z').toLocal();
+    final String expectedClock =
+        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+
+    // 两种形态都要有 footer：工作会话与宝会话共用同一份气泡操作。
+    for (final RoundForm form in RoundForm.values) {
+      final List<String> quoted = <String>[];
+      await tester.pumpWidget(_host(
+        round,
+        form: form,
+        onQuoteUser: quoted.add,
+      ));
+
+      expect(find.byTooltip('复制本条'), findsOneWidget);
+      expect(find.byTooltip('引用此气泡'), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey<String>('user-clock'))).data,
+        expectedClock,
+        reason: '$form 的 footer 时间取本轮起点 ts（与轮底栏同源）',
+      );
+      // 按钮在气泡外：不是 SelectableText 的后代，避免与长按选区菜单抢事件。
+      expect(
+        find.descendant(
+          of: find.byType(SelectableText),
+          matching: find.byTooltip('复制本条'),
+        ),
+        findsNothing,
+      );
+
+      // 复制的是「该条用户原文」，不是助手回答、也不是整轮链。
+      written = null;
+      await tester.tap(find.byTooltip('复制本条'));
+      await tester.pump();
+      expect(written, '帮我写个开头');
+
+      await tester.tap(find.byTooltip('引用此气泡'));
+      expect(quoted, <String>['帮我写个开头']);
+    }
+  });
+
+  testWidgets('未注入引用回调时用户 footer 只留复制与时间', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(assistantText: '回答', createdAt: '2026-11-28T10:05:00.000Z'),
+    ));
+    expect(find.byTooltip('复制本条'), findsOneWidget);
+    expect(find.byTooltip('引用此气泡'), findsNothing);
+  });
+
+  testWidgets('宝内部种子轮没有用户气泡，也就没有 footer', (WidgetTester tester) async {
+    await tester.pumpWidget(_host(
+      _round(assistantText: '汇报', userName: '__internal_settlement_seed__'),
+    ));
+    expect(find.byTooltip('复制本条'), findsNothing);
+    expect(find.byTooltip('引用此气泡'), findsNothing);
+  });
+
   testWidgets('底栏间距两种形态对齐：图标与时间留一点缝，左侧内缩一点',
       (WidgetTester tester) async {
     final Map<String, Object?> round = _round(
       assistantText: '回答正文',
       createdAt: '2026-11-28T10:05:00.000Z',
     );
-    final Finder clockFinder = find.byWidgetPredicate(
-      (Widget w) => w is Text && RegExp(r'^\d{2}:\d{2}$').hasMatch(w.data ?? ''),
-    );
+    // 只看向轮底栏时间（用户气泡 footer 也有一枚同值时间，按 key 区分，不混成两个匹配）。
+    final Finder clockFinder =
+        find.byKey(const ValueKey<String>('round-clock'));
 
     // 用卡片正文左缘作基准：底栏图标应内缩一点点（不是贴死，也不是工作会话原样的大缝）。
     for (final RoundForm form in RoundForm.values) {

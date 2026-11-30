@@ -285,7 +285,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   /// 写入引用快照（单槽：再引用覆盖，空串不建立快照）。
   ///
-  /// 所有引用入口共用这一个出口——快照只认文本，不认来源；
+  /// 「引用此回答」与「引用此气泡」共用这一个出口——快照只认文本，不认来源；
   /// 谁引用都落到同一枚胶囊，避免两套引用状态漂移。
   void _setQuote(String text) {
     final String trimmed = text.trim();
@@ -587,9 +587,10 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       // 历史 / PC 图按需从宿主取字节（blob 通道）
       imageLoader: (String ref, String? mime) =>
           widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
-      // 引用快照出口：助手「引用此回答」上报文本，页面持一个单槽（再引用覆盖）。
-      // 按钮是否出现由卡片按 form 判定（仅宝形态），这里不重复分叉。
+      // 引用快照出口：助手「引用此回答」与用户「引用此气泡」共用同一单槽。
+      // 按钮是否出现由卡片按 form / 回调判定（助手仅宝形态），这里不重复分叉。
       onQuoteAssistant: _setQuote,
+      onQuoteUser: _setQuote,
       // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
       onOpenChangedFile: (String path) {
         Navigator.of(context).push(
@@ -1287,6 +1288,7 @@ class RoundCard extends StatelessWidget {
     this.imageCache,
     this.imageLoader,
     this.onQuoteAssistant,
+    this.onQuoteUser,
   });
 
   /// 宿主裁剪后的轮对象（`id` / `userMessage` / `assistantMessage` / `status` / `truncated`）。
@@ -1322,6 +1324,12 @@ class RoundCard extends StatelessWidget {
   /// 不挂「引用回答」；判据仍是 [form]，调用方传 null 只是一道冗余保险。
   /// 回调只上报文本快照，状态（单槽 / 覆盖 / 清空）由页面持有。
   final ValueChanged<String>? onQuoteAssistant;
+
+  /// 「引用此气泡」回调（拿到该条用户原文；null = 不建该按钮）。
+  ///
+  /// 与 [onQuoteAssistant] 共用同一份快照出口：谁引用都只上报文本，
+  /// 「怎么存、怎么拼、何时清」全在页面单点，卡片不持引用状态。
+  final ValueChanged<String>? onQuoteUser;
 
   /// 读取消息正文（字段缺失按空串；不猜结构）。
   String _contentOf(Object? message) {
@@ -1458,6 +1466,18 @@ class RoundCard extends StatelessWidget {
                     ],
                   ),
                 ),
+              ),
+            ),
+          // 用户气泡 footer：按钮在气泡**外**的一行，不叠进 SelectableText
+          // （长按选区菜单与按钮手势会互相抢事件）。复制 / 引用只上报该条用户原文；
+          // 时间与轮底栏同源（本轮起点 ts），对齐 PC `.msg-user-actions`。
+          if (userText.isNotEmpty)
+            Align(
+              alignment: Alignment.centerRight,
+              child: _UserMessageFooter(
+                text: userText,
+                clock: clock,
+                onQuote: onQuoteUser,
               ),
             ),
           // 身份行只在工作会话显形（PC 助手形态隐藏普通回答的来源标签；手机无 proactive
@@ -1624,6 +1644,7 @@ class RoundCard extends StatelessWidget {
                 if (clock != null)
                   Text(
                     clock,
+                    key: const ValueKey<String>('round-clock'),
                     style: Theme.of(
                       context,
                     ).textTheme.labelSmall?.copyWith(color: colors.outline),
@@ -1641,7 +1662,7 @@ class RoundCard extends StatelessWidget {
 ///
 /// 为什么不用 IconButton：Material3 的 minimumSize 会覆盖 tightFor，按钮实际占 28 宽，
 /// 图标居中后缝隙不可控。Tooltip + GestureDetector + Padding(4) 让视觉宽 = 图标宽
-/// （左右各内缩 4），点击热区仍为 24×24；卡片内的图标动作共用同一份度量。
+/// （左右各内缩 4），点击热区仍为 24×24；底栏与气泡 footer 共用同一份度量。
 class _CardIconButton extends StatelessWidget {
   /// 构造图标动作。
   const _CardIconButton({
@@ -1674,6 +1695,67 @@ class _CardIconButton extends StatelessWidget {
           padding: const EdgeInsets.all(4),
           child: Icon(icon, size: 16, color: color),
         ),
+      ),
+    );
+  }
+}
+
+/// 用户气泡外的一行 footer：复制本条 / 引用此气泡 / 时间。
+///
+/// 不塞进 `SelectableText`：长按选区菜单与按钮手势会互相抢事件。时间与轮底栏
+/// 同源（本轮起点 `createdAt` → `HH:MM`），对应 PC `.msg-user-actions` 的三件套。
+class _UserMessageFooter extends StatelessWidget {
+  /// 构造用户气泡 footer。
+  const _UserMessageFooter({
+    required this.text,
+    required this.clock,
+    this.onQuote,
+  });
+
+  /// 该条用户原文（复制 / 引用的唯一文本来源，不含附件与身份）。
+  final String text;
+
+  /// 本轮起点时间（`HH:MM`；null = 该轮没有合法 ts，不显示时间）。
+  final String? clock;
+
+  /// 「引用此气泡」回调（null = 不建该按钮，但仍显示复制与时间）。
+  final ValueChanged<String>? onQuote;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _CardIconButton(
+            key: const ValueKey<String>('user-copy-message'),
+            tooltip: '复制本条',
+            // 用 content_copy 而非底栏的 copy_outlined：两个动作范围不同，
+            // 图标可区分，也避免组件测试按图标计数时把两处混成一处。
+            icon: Icons.content_copy,
+            color: colors.outline,
+            onTap: () => Clipboard.setData(ClipboardData(text: text)),
+          ),
+          if (onQuote != null)
+            _CardIconButton(
+              key: const ValueKey<String>('user-quote-message'),
+              tooltip: '引用此气泡',
+              icon: Icons.format_quote,
+              color: colors.outline,
+              onTap: () => onQuote!(text),
+            ),
+          if (clock != null) const SizedBox(width: 2),
+          if (clock != null)
+            Text(
+              clock!,
+              key: const ValueKey<String>('user-clock'),
+              style: Theme.of(
+                context,
+              ).textTheme.labelSmall?.copyWith(color: colors.outline),
+            ),
+        ],
       ),
     );
   }
