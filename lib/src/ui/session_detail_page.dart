@@ -661,7 +661,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               _sid == widget.controller.assistantSid)
             IconButton(
               onPressed: _openAssistantTasks,
-              icon: const Icon(Icons.task_alt),
+              // 列表图标表达「查看派发出去的任务清单」，比勾选图标更贴切；
+              // tooltip 同时充当语义标签（读屏朗读「宝任务」）。
+              icon: const Icon(Icons.list_alt),
               tooltip: '宝任务',
             ),
         ],
