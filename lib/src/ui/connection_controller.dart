@@ -54,6 +54,10 @@ String describeRemoteCode(String code, String? message) {
       return 'PC 上这个会话正在生成或等待审批，稍后再发。';
     case 'stale_phase':
       return '会话状态刚变化，请在 PC 处理当前审批后再试。';
+    case 'not_running':
+      // 宿主 `routeInterjectCommand` 的执行期竞态码：相位判 running 后本轮刚收场。
+      // 不自动改发 `send`（那会新开一轮），让用户确认后重新输入。
+      return '会话已不在运行，请重新输入。';
     case 'no_session':
       return '这个会话在 PC 上已不存在（可能被删除），回列表刷新一下。';
     default:
@@ -75,6 +79,13 @@ const int MOBILE_RECENT_ROUNDS = 60;
 /// 停止的 `no_session` 表达的是「本窗口没有装配这个会话」，会话可能仍在别的窗口运行，
 /// 引导用户去刷新列表会掩盖真实原因（宿主 `routeStopCommand` 的 `not-here` 语义）。
 const String stopNoSessionNotice = '本窗口没有这个会话在运行';
+
+/// 插话请求被宿主回 `stale_phase` 时的专用文案。
+///
+/// 相位表的 `stale_phase` 对 `answer` / `resume` / `confirm_answer` 也有，但插话场景
+/// 表达的是「当前相位不允许插话」（宿主 `interject` 列只放行 `running` /
+/// `confirm-pending`）；沿用通用的「去 PC 处理审批」会误导用户去改无关的审批。
+const String interjectStalePhaseNotice = '当前相位不允许插话，请稍后再试。';
 
 /// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
 ///
@@ -313,6 +324,12 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 宿主 `stop` 成功不回 ack，只推相位增量；只有被拒绝时才回带同 rid 的 `err`。
   /// 用它把 `err` 认成「停止失败」并换成停止专用文案；相位可用性仍只看 `view.phase`。
   String? _pendingStopRid;
+
+  /// 在途插话请求的 rid（宿主受理不回 ack，只推会话更新；拒绝才回带同 rid 的 `err`）。
+  ///
+  /// 用它把 `stale_phase` 认成「插话相位不符」并换专用文案；`ok` 一侧没有任何回执，
+  /// 成败仍以随后的相位 / 快照帧为准。
+  String? _pendingInterjectRid;
 
   /// 帧订阅（连接建立后挂上；断开 / 重连时取消）。
   StreamSubscription<WireFrame>? _frameSub;
@@ -619,8 +636,9 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 失败不抛出：错误写进 [SessionView.error]，详情页照常渲染（空态 + 原因），
   /// 不让「进会话」变成点了没反应。
   Future<void> openSession(String sid) async {
-    // 换会话后旧的停止请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
+    // 换会话后旧的停止 / 插话请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
     _pendingStopRid = null;
+    _pendingInterjectRid = null;
     activeView = SessionView(
       sid: sid,
       phase: 'idle',
@@ -728,6 +746,41 @@ final class BridgeConnectionController extends ChangeNotifier
       return true;
     } on Object catch (sendError) {
       view.error = describeError(sendError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 在当前会话的运行中轮次插话（`cmd.kind:'interject'`，不新开一轮）。
+  ///
+  /// 与 [sendPrompt] 的分工由调用方按相位决定：运行中走这里，空闲 / 收场仍走 `send`。
+  /// 宿主受理（`queued` / `queued-unpersisted`）**不回 ack**，只推一次该会话更新；
+  /// 拒绝才回带同 rid 的 `err`（`not_running` / `stale_phase` / `busy` / `no_session` /
+  /// `forbidden`）。因此本方法只负责把帧交给宿主：
+  ///   - 不乐观插入气泡、不乐观改相位——插话是否落盘由宿主决定，界面等帧；
+  ///   - `ok` 不弹提示；错误由 [_onFrame] 写进 [SessionView.error]。
+  ///
+  /// @param text 插话正文（去首尾空白后为空 = 不发；正文本身不 trim）
+  /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
+  Future<bool> interjectPrompt(String text) async {
+    final SessionView? view = activeView;
+    final RemoteBridge? client = _client;
+    if (view == null || client == null) return false;
+    if (text.trim().isEmpty) return false;
+    try {
+      final InterjectCommandFrame frame = buildInterjectCommandFrame(
+        rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+        sid: view.sid,
+        text: text,
+      );
+      client.sendRaw(frame.toWireJson());
+      // 只登记 rid 供失败回执认领；成功没有回执，成败以随后的帧为准
+      _pendingInterjectRid = frame.rid;
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (interjectError) {
+      view.error = describeError(interjectError);
       _notify();
       return false;
     }
@@ -999,8 +1052,9 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<void> _closeClient() async {
     // 连接没了，在途的标题探查也失效：静默撤销，不用过期列表覆盖新连接的事实
     _namingProbe.cancelAll();
-    // 停止请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
+    // 停止 / 插话请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
     _pendingStopRid = null;
+    _pendingInterjectRid = null;
     await _frameSub?.cancel();
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
@@ -1090,8 +1144,16 @@ final class BridgeConnectionController extends ChangeNotifier
         final bool isStopReply =
             _pendingStopRid != null && err.rid == _pendingStopRid;
         if (isStopReply) _pendingStopRid = null;
+        // 插话的 `stale_phase` 是「当前相位不允许插话」，与 answer / resume 的
+        // 「状态刚变化」不是同一句提示；其余码（not_running / no_session /
+        // forbidden / busy）沿用既有翻译。
+        final bool isInterjectReply =
+            _pendingInterjectRid != null && err.rid == _pendingInterjectRid;
+        if (isInterjectReply) _pendingInterjectRid = null;
         view.error = isStopReply && err.code == 'no_session'
             ? stopNoSessionNotice
+            : isInterjectReply && err.code == 'stale_phase'
+            ? interjectStalePhaseNotice
             : _describeCode(err.code, err.msg);
       default:
         return;

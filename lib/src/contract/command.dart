@@ -116,6 +116,54 @@ final class StopCommandFrame extends WireFrame {
   });
 }
 
+/// 构造一条 `interject` 上行命令（运行中插话，不新开轮）。
+///
+/// 契约真源：宿主 `remoteCommandParse.ts` 的 `interject` 分支——载荷只取 `p.text`，
+/// 与 `send` 同形；空串 / 纯空白按「写坏」处理（宿主会断连），故这里先 fail-fast。
+/// 相位裁决归宿主 `remoteCommandPolicy` 的 `interject` 列（仅 `running` /
+/// `confirm-pending` 放行，其余回 `stale_phase`），本层不预判。
+///
+/// 为什么没有 `images`：宿主插话执行面（`agent.interject()`）只接受文本，
+/// 图片无法随插话投递；给帧加 `images` 只会造出「已发图」的假象。
+InterjectCommandFrame buildInterjectCommandFrame({
+  required String rid,
+  required String sid,
+  required String text,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  if (text.trim().isEmpty) throw ArgumentError.value(text, 'text', '不能为空');
+  return InterjectCommandFrame(rid: rid, sid: sid, text: text);
+}
+
+/// `interject` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class InterjectCommandFrame extends WireFrame {
+  const InterjectCommandFrame({
+    required this.rid,
+    required this.sid,
+    required this.text,
+  });
+
+  /// 上行请求 id（宿主拒绝时按它回 `err`；受理不回 ack，只推该会话更新）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 插话正文（宿主原样交给 `agent.interject()`，本层不 trim）。
+  final String text;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'interject',
+    'p': <String, Object?>{'text': text},
+  });
+}
+
 /// 构造一条 `confirm_answer` 上行帧（M3 审批回执）。
 ///
 /// `requestId` 必须来自已解析的 [ConfirmAttentionFrame.requestId]；调用方若传空串，

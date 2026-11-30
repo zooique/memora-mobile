@@ -273,23 +273,21 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (away != _awayFromBottom) setState(() => _awayFromBottom = away);
   }
 
-  /// 是否允许发送 / 选择附件（同一判据，避免输入条与弹窗各判一份）。
+  /// 是否允许输入 / 选择附件（同一判据，避免输入条与弹窗各判一份）。
   ///
   /// 草稿页没有视图，可发条件只看连接与建会话是否在途；
-  /// 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答。
+  /// 真实会话仍要等视图载入，且待审批 / 待回答时不放开——这两相没有可插话的轮次
+  /// （宿主 `interject` 虽放行 `confirm-pending`，但审批卡未处理时输入会绕过审批语义）。
   ///
-  /// 宝会话运行中同样禁用发送（不因形态放行）：宿主 PC 端宝形态的「连发」走
-  /// `agent.interject()` 排队，但远程桥的 `interject` 尚未接入（`remoteBridge.handleCommand`
-  /// 对未接入命令回 `forbidden`，`send` 在 `running` 相位按相位表回 `busy`）。
-  /// 没有已通的排队通路就放开输入，只会让每条消息都吃到 `busy` 错误——不伪装能力。
+  /// `running` 不再整体禁用：宿主已接入 `cmd.kind:'interject'`（`routeInterjectCommand`
+  /// → 运行控制域插话执行面）。运行中有文本 = 插话排队、空文本 = 工作会话停止，
+  /// 与 PC「空输入=停止、有输入=插话」一致。附件在运行中仍禁用：插话只承载文本，
+  /// 带着图片发送会造出「图已随插话投递」的假象。
   bool _canSend(bool connected, SessionView? view) =>
       connected &&
       !_creating &&
       (_isDraft ||
-          (view != null &&
-              !view.isRunning &&
-              !view.isConfirmPending &&
-              !view.hasQuestions));
+          (view != null && !view.isConfirmPending && !view.hasQuestions));
 
   /// 写入引用快照（单槽：再引用覆盖，空串不建立快照）。
   ///
@@ -308,6 +306,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   }
 
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
+  ///
+  /// 相位分流与 PC 输入语义一致：运行中有文本走 `interject`（排队不新开轮），
+  /// 其余相位仍走普通 `send`。空文本在运行中由停止键占位，不会落到这里。
   Future<void> _send() async {
     if (_isDraft) {
       await _createAndSend();
@@ -315,7 +316,12 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     }
     // 视图已被别的会话覆盖（还没重新订阅回来）时不发：
     // sendPrompt 读的是控制器单槽 activeView，绕过本页守卫就会发到别人的 sid。
-    if (_sessionView() == null) return;
+    final SessionView? view = _sessionView();
+    if (view == null) return;
+    if (view.isRunning) {
+      await _interject();
+      return;
+    }
     final bool sent = await widget.controller.sendPrompt(
       // 引用块在**发送时**才拼进文本（不写回控制器）：避免组字期改选区，
       // 也让「改主意」只需点 ✕ 清快照，不必从输入框里删引用行。
@@ -329,6 +335,20 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _pendingImages = <ImageProposal>[];
     if (mounted) setState(() {});
     _scrollToBottom();
+  }
+
+  /// 运行中插话：只把 `cmd{kind:'interject'}` 交给宿主，不做乐观插入。
+  ///
+  /// 文本是否落盘 / 是否排队由宿主决定（内核 `pendingInterjections` 是唯一队列真源），
+  /// 界面等后续相位 / 快照帧。图片不随插话发送（宿主插话面只收文本），留在待发列表。
+  Future<void> _interject() async {
+    final String text = composeQuotedMessage(_quoteText, _input.text);
+    if (text.trim().isEmpty) return;
+    final bool handed = await widget.controller.interjectPrompt(text);
+    if (!handed) return;
+    _input.clear();
+    _quoteText = '';
+    if (mounted) setState(() {});
   }
 
   /// 点击停止键：只把 `cmd.stop` 交给宿主，不做乐观状态变更。
@@ -779,30 +799,46 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 style: TextStyle(color: colors.onErrorContainer),
               ),
             ),
-          _InputBar(
-            controller: _input,
-            // 草稿页没有视图，可发条件只看连接与建会话是否在途；
-            // 真实会话仍要等视图载入且不在生成 / 待审批 / 待回答
-            enabled: _canSend(connected, view),
-            hint: _inputHint(view, connected),
-            onSend: _send,
-            // 停止键只在**工作会话**出现：宝形态按宿主语义是脱手模型（`turnUiState`
-            // 的 assistant 分支 `pause:null`，只有发送语义），不暴露停止入口。
-            // 形态判据 = 宿主下发的 assistantSid（与本页派活卡 / 宝任务入口同一事实），
-            // 不用 session 摘要的 `origin:'hosted'`——那是宝派发出去的工作会话来源，不是宝本体。
-            canStop: !isAssistantSession && isStoppablePhase(view?.phase),
-            stopping: _stopping,
-            onStop: _stop,
-            onPick: _canSend(connected, view) ? _onPick : null,
-            pendingImages: _pendingImages,
-            quotedText: _quoteText,
-            onRemoveQuote: _clearQuote,
-            onRemoveImage: (int index) {
-              setState(
-                () => _pendingImages = <ImageProposal>[
-                  ..._pendingImages.sublist(0, index),
-                  ..._pendingImages.sublist(index + 1),
-                ],
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _input,
+            builder: (
+              BuildContext context,
+              TextEditingValue value,
+              Widget? child,
+            ) {
+              final bool hasText = value.text.trim().isNotEmpty;
+              final bool composerEnabled = _canSend(connected, view);
+              final bool running = view?.isRunning ?? false;
+              // 运行中：有文本 = 插话发送；空文本 = 工作会话停止。
+              // 宝会话没有停止键（宿主 assistant 形态只有发送语义），空文本时
+              // 保留发送位并禁用，不冒充停止。
+              final bool showStop =
+                  !isAssistantSession &&
+                  isStoppablePhase(view?.phase) &&
+                  !(running && hasText);
+              return _InputBar(
+                controller: _input,
+                // 输入框在运行中不再整体禁用；运行中「能不能发」由 sendEnabled 单独判
+                enabled: composerEnabled,
+                sendEnabled: composerEnabled && (!running || hasText),
+                hint: _inputHint(view, connected),
+                onSend: _send,
+                canStop: showStop,
+                stopping: _stopping,
+                onStop: _stop,
+                // 插话只承载文本：运行中不给附件入口，避免图片被静默留下
+                onPick: composerEnabled && !running ? _onPick : null,
+                pendingImages: _pendingImages,
+                quotedText: _quoteText,
+                onRemoveQuote: _clearQuote,
+                onRemoveImage: (int index) {
+                  setState(
+                    () => _pendingImages = <ImageProposal>[
+                      ..._pendingImages.sublist(0, index),
+                      ..._pendingImages.sublist(index + 1),
+                    ],
+                  );
+                },
               );
             },
           ),
@@ -819,7 +855,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (view == null) return '正在载入会话…';
     if (view.isConfirmPending) return '等待审批：请先处理上方审批卡';
     if (view.hasQuestions) return '等待回答：请先处理上方提问';
-    if (view.isRunning) return '生成中… 结束后可继续输入';
+    if (view.isRunning) return '生成中：发送即插话排队';
     return '输入提示词，发送后由 PC 执行';
   }
 }
@@ -1863,6 +1899,7 @@ class _InputBar extends StatelessWidget {
   const _InputBar({
     required this.controller,
     required this.enabled,
+    required this.sendEnabled,
     required this.hint,
     required this.onSend,
     required this.canStop,
@@ -1878,8 +1915,11 @@ class _InputBar extends StatelessWidget {
   /// 输入框控制器。
   final TextEditingController controller;
 
-  /// 当前是否允许发送。
+  /// 输入框是否可编辑（运行中也可编辑：有文本走插话）。
   final bool enabled;
+
+  /// 发送键是否可点（运行中要求有文本；空文本时工作会话显示停止键）。
+  final bool sendEnabled;
 
   /// 输入框提示（说明当前不可发的原因）。
   final String hint;
@@ -1887,7 +1927,7 @@ class _InputBar extends StatelessWidget {
   /// 发送回调。
   final Future<void> Function() onSend;
 
-  /// 是否把发送位换成停止键（判据 = 页面按 `view.phase` + 会话形态给出；
+  /// 是否把发送位换成停止键（判据 = 页面按 `view.phase` + 输入文本 + 会话形态给出；
   /// 宝会话恒为 false——宿主宝形态没有运行时，只有工作会话才有停止）。
   final bool canStop;
 
@@ -1984,8 +2024,8 @@ class _InputBar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                // 发送位：会话活跃时换成方形停止键（与 PC 心智一致、拇指可达）；
-                // 待审批 / 空闲 / 已收场仍保留发送位（按原判据禁用），不额外长按钮。
+                // 发送位：运行中空输入换成方形停止键（与 PC「空输入=停止」一致）；
+                // 运行中有文本 / 其它相位仍保留发送位。宝会话没有停止键（canStop 已含形态门）。
                 if (canStop)
                   IconButton.filled(
                     key: const ValueKey<String>('session-stop-button'),
@@ -2003,7 +2043,8 @@ class _InputBar extends StatelessWidget {
                   )
                 else
                   IconButton.filled(
-                    onPressed: enabled ? () => onSend() : null,
+                    key: const ValueKey<String>('session-send-button'),
+                    onPressed: sendEnabled ? () => onSend() : null,
                     icon: const Icon(Icons.send),
                     tooltip: '发送',
                   ),
