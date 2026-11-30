@@ -1,13 +1,13 @@
-// 宝对话流派活卡测试（2026-11-30）
+// 宝对话流派活卡测试（2026-11-30，改为「按记录贴卡」）
 //
-// 锁定五件事（与 PC `dispatchSessionCard.ts` / `processEventText.ts` 同口径）：
+// 锁定五件事：
 //  1. 契约解析：`session_list_ok` 的 `dispatchedSessions` / `runningIds` 可选键，
 //     旧帧缺键降级为空（不显示派活卡 / 运行态）；
-//  2. 锚点去重：身份 = `(sid, roundId)`；create 的 sid 取回执摘要，send 取 tool_start.args，
-//     只有业务已受理（内核 ok + 摘要 ok:true）才算；
-//  3. 同一会话两轮派活 = 两张卡各钉各轮；拼不出锚点（事件被裁剪 / 轮不在窗口）落流尾；
-//  4. 点击卡片本地导航到目标会话，并带上派活原文做轮次定位；
-//  5. 普通工作会话页不渲染派活卡。
+//  2. 轮锚只读宿主记录 `rounds[].dispatchedTo`；身份 = `(sid, roundId)`，
+//     同一会话两轮派活 = 两张卡各钉各轮；
+//  3. 过程事件被 50 条裁剪 / 不消费事件也能钉住（记录来自宿主未裁剪解析）；
+//  4. 记录缺失时对齐 PC：在跑落流尾、已收场不出卡；
+//  5. 点击卡片本地导航到目标会话，并带上派活原文做轮次定位；普通会话页不渲染派活卡。
 library;
 
 import 'dart:convert';
@@ -20,49 +20,23 @@ import 'package:memora_mobile/src/ui/dispatch_cards.dart';
 import 'package:memora_mobile/src/ui/dispatch_session_card.dart';
 import 'package:memora_mobile/src/ui/session_detail_page.dart';
 
-/// 造一条工具开始事件（args 按宿主的 JSON 字符串形态下发）。
-Map<String, Object?> _toolStart(
-  String callId,
-  String name,
-  Map<String, Object?> args,
-) {
+/// 造一条派发记录（宿主 `RoundView.dispatchedTo` 的元素形状）。
+Map<String, Object?> _record(String sid, {String via = 'delegate', String? text}) {
   return <String, Object?>{
-    'type': 'tool_start',
-    'seq': 1,
-    'ts': '2026-11-30T10:00:00.000Z',
-    'payload': <String, Object?>{
-      'toolCallId': callId,
-      'name': name,
-      'args': jsonEncode(args),
-    },
-  };
-}
-
-/// 造一条工具回执事件（`ok` = 内核执行成败，summary = 业务回执文本）。
-Map<String, Object?> _toolResult(
-  String callId,
-  String name, {
-  bool ok = true,
-  String summary = '{"ok":true}',
-}) {
-  return <String, Object?>{
-    'type': 'tool_result',
-    'seq': 2,
-    'ts': '2026-11-30T10:00:01.000Z',
-    'payload': <String, Object?>{
-      'toolCallId': callId,
-      'name': name,
-      'ok': ok,
-      'summary': summary,
-    },
+    'sid': sid,
+    'via': via,
+    if (text != null) 'text': text,
   };
 }
 
 /// 造一轮快照轮（只填派活解析与渲染所需字段）。
+///
+/// `events` 默认空：派发卡不再依赖过程事件，留空正好锁住「事件被裁光也能钉住」。
 Map<String, Object?> _round(
   String id, {
   List<Object?> events = const <Object?>[],
   String userText = '',
+  List<Object?>? dispatchedTo,
 }) {
   return <String, Object?>{
     'id': id,
@@ -70,6 +44,7 @@ Map<String, Object?> _round(
     'userMessage': <String, Object?>{'content': userText},
     'assistantMessage': <String, Object?>{'content': '好的'},
     'processEvents': events,
+    if (dispatchedTo != null) 'dispatchedTo': dispatchedTo,
   };
 }
 
@@ -169,38 +144,20 @@ void main() {
     });
   });
 
-  group('锚点解析', () {
-    test('create 的 sid 取回执摘要、send 的 sid 取入参，且按 (sid, roundId) 去重', () {
+  group('锚点解析（只读宿主记录）', () {
+    test('从 dispatchedTo 读出 sid/roundId/text/via，并按 (sid, roundId) 去重', () {
       final List<Map<String, Object?>> rounds = <Map<String, Object?>>[
         _round(
           'r1',
-          userText: '写第一章',
-          events: <Object?>[
-            _toolStart('c1', CREATE_SESSION_TOOL_NAME, <String, Object?>{
-              'text': '写第一章',
-            }),
-            // 宿主可能重发同一条回执：同一身份只算一次
-            _toolResult(
-              'c1',
-              CREATE_SESSION_TOOL_NAME,
-              summary: '{"ok":true,"sid":"w-1"}',
-            ),
-            _toolResult(
-              'c1',
-              CREATE_SESSION_TOOL_NAME,
-              summary: '{"ok":true,"sid":"w-1"}',
-            ),
+          dispatchedTo: <Object?>[
+            _record('w-1', via: 'create', text: '写第一章'),
+            // 宿主可能重发同一条记录：同一身份只算一次
+            _record('w-1', via: 'create', text: '写第一章'),
           ],
         ),
         _round(
           'r2',
-          events: <Object?>[
-            _toolStart('c2', SEND_TO_SESSION_TOOL_NAME, <String, Object?>{
-              'sid': 'w-2',
-              'text': '接着写',
-            }),
-            _toolResult('c2', SEND_TO_SESSION_TOOL_NAME),
-          ],
+          dispatchedTo: <Object?>[_record('w-2', text: '接着写')],
         ),
       ];
       final List<DispatchAnchor> anchors = dispatchAnchorsFromRounds(rounds);
@@ -211,60 +168,29 @@ void main() {
       expect(anchors.first.text, '写第一章');
       expect(anchors.first.via, 'create');
       expect(anchors.last.via, 'delegate');
-      expect(parseCreateSessionSid('{"ok":true,"sid":"2026-11-30-x"}'),
-          '2026-11-30-x');
-      expect(parseCreateSessionSid('{"ok":true}'), isNull);
     });
 
-    test('业务未受理（摘要 ok:false）不出锚点——内核 ok 不等于业务受理', () {
+    test('记录形状不符 / 缺 sid 逐条跳过，不拖垮同轮其它记录', () {
       final List<DispatchAnchor> anchors = dispatchAnchorsFromRounds(
         <Map<String, Object?>>[
           _round(
             'r1',
-            events: <Object?>[
-              _toolStart('c1', SEND_TO_SESSION_TOOL_NAME, <String, Object?>{
-                'sid': 'w-1',
-                'text': '派活',
-              }),
-              _toolResult(
-                'c1',
-                SEND_TO_SESSION_TOOL_NAME,
-                summary: '{"ok":false,"code":"E_BUSY"}',
-              ),
-            ],
+            dispatchedTo: <Object?>[1, <String, Object?>{'via': 'create'}, _record('w-1')],
           ),
         ],
       );
-      expect(anchors, isEmpty);
+      expect(anchors.length, 1);
+      expect(anchors.single.sid, 'w-1');
+      expect(anchors.single.text, '');
+      expect(anchors.single.via, 'delegate', reason: 'via 缺省按 delegate 透传');
     });
   });
 
   group('时间线排布', () {
-    test('同一会话两轮派活出两张各钉各轮；无锚点会话落流尾并带运行态', () {
+    test('同一会话两轮记录出两张各钉各轮；无记录会话在跑才落流尾', () {
       final List<Map<String, Object?>> rounds = <Map<String, Object?>>[
-        _round(
-          'r1',
-          events: <Object?>[
-            _toolStart('c1', CREATE_SESSION_TOOL_NAME, <String, Object?>{
-              'text': '第一次',
-            }),
-            _toolResult(
-              'c1',
-              CREATE_SESSION_TOOL_NAME,
-              summary: '{"ok":true,"sid":"w-1"}',
-            ),
-          ],
-        ),
-        _round(
-          'r2',
-          events: <Object?>[
-            _toolStart('c2', SEND_TO_SESSION_TOOL_NAME, <String, Object?>{
-              'sid': 'w-1',
-              'text': '第二次',
-            }),
-            _toolResult('c2', SEND_TO_SESSION_TOOL_NAME),
-          ],
-        ),
+        _round('r1', dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '第一次')]),
+        _round('r2', dispatchedTo: <Object?>[_record('w-1', text: '第二次')]),
         _round('r3'),
       ];
       final List<DispatchTimelineItem> items = buildDispatchTimeline(
@@ -292,31 +218,42 @@ void main() {
         'round:r3',
         'card:w-2@tail',
       ]);
-      final DispatchCardItem tail =
-          items.last as DispatchCardItem;
+      final DispatchCardItem tail = items.last as DispatchCardItem;
       expect(tail.card.title, 'w-2', reason: '查不到标题必须回落 sid');
       expect(tail.card.running, isTrue, reason: '运行态只认 runningIds');
       expect(tail.card.text, isNull);
     });
 
-    test('锚点轮不在当前快照窗口（60 轮裁剪）：卡落流尾，不消失', () {
-      // 只有 r9 在当前窗口；锚点属于已被裁掉的 r1。
-      final List<Map<String, Object?>> rounds = <Map<String, Object?>>[
-        _round('r9'),
-      ];
+    test('记录缺失且已收场：不出卡（与 PC 一致，不凭存在性编卡）', () {
       final List<DispatchTimelineItem> items = buildDispatchTimeline(
-        rounds: rounds,
+        rounds: <Map<String, Object?>>[_round('r1'), _round('r2')],
         dispatchedSessions: const <DispatchedSession>[
-          DispatchedSession(sid: 'w-1', title: '', via: 'create'),
+          DispatchedSession(sid: 'w-1', title: '工作一', via: 'create'),
         ],
         runningIds: const <String>{},
         titleFor: (String sid) => sid,
       );
-      expect(items.length, 2);
-      expect(items.first, isA<DispatchRoundItem>());
-      final DispatchCardItem card = items.last as DispatchCardItem;
-      expect(card.card.roundId, isNull);
-      expect(card.card.sid, 'w-1');
+      expect(items.whereType<DispatchCardItem>(), isEmpty);
+      expect(items.length, 2, reason: '只剩两轮，无卡');
+    });
+
+    test('过程事件被裁光（processEvents 为空）仍按记录钉住触发轮', () {
+      // 核心回归：此前锚点靠事件解析，事件被裁就失去轮锚；现在只看宿主记录。
+      final List<DispatchTimelineItem> items = buildDispatchTimeline(
+        rounds: <Map<String, Object?>>[
+          _round('r1', dispatchedTo: <Object?>[_record('w-1', text: '派活原文')]),
+          _round('r2'),
+        ],
+        dispatchedSessions: const <DispatchedSession>[
+          DispatchedSession(sid: 'w-1', title: '工作一', via: 'delegate'),
+        ],
+        runningIds: const <String>{},
+        titleFor: (String sid) => '工作一',
+      );
+      final List<DispatchCardItem> cards = items.whereType<DispatchCardItem>().toList();
+      expect(cards.length, 1);
+      expect(cards.single.card.roundId, 'r1');
+      expect(cards.single.card.text, '派活原文');
     });
   });
 
@@ -345,7 +282,7 @@ void main() {
       await tester.pumpWidget(_host(controller, 'assist-1'));
       await tester.pump();
 
-      // 模拟订阅快照落地：宝会话里有一轮成功 create_session。
+      // 模拟订阅快照落地：宝会话里有一轮带派发记录。
       controller.activeView = SessionView(
         sid: 'assist-1',
         phase: 'settled',
@@ -353,16 +290,7 @@ void main() {
           _round(
             'r1',
             userText: '帮我开个会话写第一章',
-            events: <Object?>[
-              _toolStart('c1', CREATE_SESSION_TOOL_NAME, <String, Object?>{
-                'text': '写第一章',
-              }),
-              _toolResult(
-                'c1',
-                CREATE_SESSION_TOOL_NAME,
-                summary: '{"ok":true,"sid":"w-1"}',
-              ),
-            ],
+            dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '写第一章')],
           ),
         ],
       );
@@ -408,16 +336,7 @@ void main() {
         rounds: <Map<String, Object?>>[
           _round(
             'r1',
-            events: <Object?>[
-              _toolStart('c1', CREATE_SESSION_TOOL_NAME, <String, Object?>{
-                'text': '写第一章',
-              }),
-              _toolResult(
-                'c1',
-                CREATE_SESSION_TOOL_NAME,
-                summary: '{"ok":true,"sid":"w-1"}',
-              ),
-            ],
+            dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '写第一章')],
           ),
         ],
       );

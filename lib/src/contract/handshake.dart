@@ -303,8 +303,9 @@ final class SessionSummary {
 /// 宿主派发清单的一行（`session_list_ok.dispatchedSessions` 元素）。
 ///
 /// 形状与宿主 `SessionListOkFrame.dispatchedSessions` 同构（sid / title / via）。
-/// 手机只把它当「派活卡的存在性与展示名」读口；卡插在哪一轮由快照过程事件现场解析
-/// （身份 = sid + roundId，见 `ui/dispatch_cards.dart`），不在本类里承担位置语义。
+/// 手机只把它当「派活卡的存在性与展示名」读口；卡插在哪一轮由快照轮的
+/// `dispatchedTo` 记录决定（身份 = sid + roundId，见 `ui/dispatch_cards.dart`），
+/// 本类不承担位置语义。
 final class DispatchedSession {
   const DispatchedSession({required this.sid, required this.title, this.via});
 

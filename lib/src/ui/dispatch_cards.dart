@@ -1,48 +1,22 @@
 /// 宝对话流里的派活卡 —— 纯数据投影（无 Flutter 依赖，可离线单测）
 ///
-/// 语义对齐 PC（真源按优先级）：
-///   ① `hosts/memora-vscode/src/webview/helpers/processEventText.ts`
-///      `dispatchedSidTextsFromEvents` / `isAcceptedDispatchResult` / `parseCreateSessionSid`；
-///   ② `hosts/memora-vscode/src/webview/helpers/dispatchSessionCard.ts`
-///      `renderDispatchCards`（存在性只认派发清单；锚点决定插在哪轮；拼不出锚点落流尾）；
-///   ③ 本仓 `docs` 无第二份协议：派发清单来自 `session_list_ok.dispatchedSessions`，
-///      锚点来自快照轮的 `processEvents`，两端都只读、不发明字段。
+/// 语义对齐 PC，但**轮锚只读宿主下发的记录**（不再从过程事件流水现场解析）：
+///   ① `rounds[].dispatchedTo`（宿主 `remoteSnapshotTrim.trimRound` 投影）=
+///      「这一轮成功派了哪些会话」的唯一读口；记录由宿主从**未裁剪**的轮内过程事件解析，
+///      手机侧事件被裁到 50 条也不影响贴卡位置；
+///   ② 存在性与展示名仍来自 `session_list_ok.dispatchedSessions`（与 PC 同一判据）；
+///   ③ 记录缺失时按 PC 语义兜底：在跑 → 卡落流尾；已收场 → 不出卡（不凭存在性编卡）。
 ///
 /// 身份 = `(sid, roundId)`：同一会话在不同轮派活 = 多张同名卡，各自钉在触发轮，
 /// 后续新轮不移动旧卡。**只有宝会话页消费本文件**（普通会话没有派发语义）。
 ///
 /// 边界（如实写清）：
-///   - 只认「业务已受理」的派发（内核 `ok` + 回执摘要里的业务 `ok:true`），失败调用不出卡；
-///   - 锚点轮不在当前快照窗口（60 轮）或过程事件被 50 条裁剪时，卡落流尾而不是消失；
+///   - 只认「业务已受理」的派发（判据在宿主解析侧，受理失败不产记录、不出卡）；
+///   - 记录轮不在当前快照窗口（60 轮）时，卡落流尾而不是消失；
 ///   - 运行态只读 `runningIds`（列表刷新时的快照），不轮询、不实时推送。
 library;
 
-import 'dart:convert';
-
 import '../contract/frame.dart';
-
-/// 新建会话的工具名（与宿主 `shared/constants.ts` 的 `CREATE_SESSION_TOOL_NAME` 逐字同值）。
-///
-/// 这里是**契约消费侧的镜像字面量**，不是第二定义：宿主改值时本仓测试会先红，
-/// 提醒按 `.trae/rules/contract-source.md` 回主仓对齐，而不是让手机悄悄失配。
-const String CREATE_SESSION_TOOL_NAME = 'create_session';
-
-/// 派活到既有会话的工具名（与宿主 `SEND_TO_SESSION_TOOL_NAME` 逐字同值）。
-const String SEND_TO_SESSION_TOOL_NAME = 'send_to_session';
-
-/// 回执摘要里的「业务已受理」标记（`{"ok":true,...}`，允许单/双引号与空白）。
-final RegExp _acceptedResultPattern = RegExp(r'''["']?ok["']?\s*:\s*true''');
-
-/// 新建会话回执摘要里的 sid（宿主 `serializeCreateSessionResult` 的文本契约）。
-final RegExp _createResultSidPattern = RegExp(
-  r'''["']?sid["']?\s*:\s*["']([^"']+)["']''',
-);
-
-/// 一次成功盖章的派发（sid + 派活原文 + 形态）。
-///
-/// `text` 是跨会话定位锚：助手轮 `tool_start.args.text` 逐字成为目标轮
-/// `userMessage.content`，点击卡片时用它找目标轮；拿不到就是空串（只打开会话）。
-typedef DispatchSidText = ({String sid, String text, String via});
 
 /// 一轮派发锚：某次盖章发生在哪个触发轮（身份键的另一半）。
 final class DispatchAnchor {
@@ -56,10 +30,10 @@ final class DispatchAnchor {
   /// 目标会话 id。
   final String sid;
 
-  /// 触发派活的那一轮 id（与本轮过程事件同一个 `round.id`）。
+  /// 触发派活的那一轮 id（记录所在的轮）。
   final String roundId;
 
-  /// 派活原文（空串 = 事件里没有 args.text，不产生定位锚）。
+  /// 派活原文（空串 = 记录里没有 text，不产生跨会话定位锚）。
   final String text;
 
   /// 派发形态（`create` / `delegate`；只透传，不参与展示）。
@@ -116,88 +90,11 @@ final class DispatchCardItem extends DispatchTimelineItem {
   final DispatchCardSpec card;
 }
 
-/// 从一轮过程事件解析「成功盖章的 (sid, 原文)」列表。
+/// 从快照轮次读取宿主投影的派发记录，并按 `(sid, roundId)` 去重。
 ///
-/// 与宿主 `dispatchedSidTextsFromEvents` 同一解析契约：
-///   - `send_to_session` 成功：sid / text 都在 `tool_start.args`，用 `toolCallId` 配对回执；
-///   - `create_session` 成功：text 在 `args.text`，sid 在 `tool_result.summary`；
-///   - 业务受理判据 = 内核 `ok` + 摘要含业务 `ok:true`（只看内核 ok 会把 E_BUSY 当成功）。
-///
-/// 参数形状不符 / args 不是合法 JSON 一律跳过（与宿主 `parseToolArgs` 同宽容口径），
-/// 不因为一条坏事件丢掉整轮其它锚点。
-List<DispatchSidText> dispatchSidTextsFromEvents(List<Object?> events) {
-  final List<DispatchSidText> out = <DispatchSidText>[];
-  /// send_to_session：toolCallId → (sid, text)，回执本身不带 sid。
-  final Map<String, ({String sid, String text})> sendByCall =
-      <String, ({String sid, String text})>{};
-  /// create_session：toolCallId → text，sid 要等回执摘要。
-  final Map<String, String> createTextByCall = <String, String>{};
-  for (final Object? raw in events) {
-    if (raw is! Map<String, Object?>) continue;
-    final Object? type = raw['type'];
-    final Object? rawPayload = raw['payload'];
-    if (rawPayload is! Map<String, Object?>) continue;
-    final String? name = _stringOf(rawPayload['name']);
-    if (name == null) continue;
-    if (type == 'tool_start') {
-      final String? callId = _stringOf(rawPayload['toolCallId']);
-      if (callId == null) continue;
-      if (name == CREATE_SESSION_TOOL_NAME) {
-        final Map<String, Object?> args = _parseToolArgs(rawPayload['args']);
-        final String? text = _argString(args, 'text');
-        if (text != null) createTextByCall[callId] = text;
-        continue;
-      }
-      if (name == SEND_TO_SESSION_TOOL_NAME) {
-        final Map<String, Object?> args = _parseToolArgs(rawPayload['args']);
-        final String? sid = _argString(args, 'sid');
-        if (sid != null) {
-          sendByCall[callId] = (
-            sid: sid,
-            text: _argString(args, 'text') ?? '',
-          );
-        }
-      }
-      continue;
-    }
-    if (type != 'tool_result') continue;
-    if (!_isAcceptedDispatchResult(name, rawPayload)) continue;
-    final String? callId = _stringOf(rawPayload['toolCallId']);
-    if (callId == null) continue;
-    if (name == CREATE_SESSION_TOOL_NAME) {
-      final String? sid = parseCreateSessionSid(
-        _stringOf(rawPayload['summary']) ?? '',
-      );
-      if (sid != null) {
-        out.add((
-          sid: sid,
-          text: createTextByCall[callId] ?? '',
-          via: 'create',
-        ));
-      }
-      continue;
-    }
-    if (name == SEND_TO_SESSION_TOOL_NAME) {
-      final ({String sid, String text})? send = sendByCall[callId];
-      if (send != null) {
-        out.add((sid: send.sid, text: send.text, via: 'delegate'));
-      }
-    }
-  }
-  return out;
-}
-
-/// 解析 `create_session` 回执摘要里的新会话 sid；解析不到返回 null（不编 sid）。
-String? parseCreateSessionSid(String summary) {
-  if (summary.isEmpty) return null;
-  final RegExpMatch? match = _createResultSidPattern.firstMatch(summary);
-  return match?.group(1);
-}
-
-/// 从整份快照轮次解析派发锚，并按 `(sid, roundId)` 去重。
-///
-/// 快照的 `processEvents` 可能被宿主裁到最近 N 条（trimmed），此时早期锚点可能
-/// 只剩 `tool_result` 没有 `tool_start`——解析不出就不产锚点，由上层落流尾兜底。
+/// 唯一数据源 = `round['dispatchedTo']`（宿主从**未裁剪**的轮内过程事件解析后随快照下发）。
+/// 形状不符的条目逐条跳过（不拖垮整轮其它记录）；没有该键 = 该轮无记录（旧宿主 / 无派发），
+/// 由上层按「在跑落流尾 / 已收场不出卡」兜底——**不再回退解析 processEvents**。
 List<DispatchAnchor> dispatchAnchorsFromRounds(
   List<Map<String, Object?>> rounds,
 ) {
@@ -206,16 +103,19 @@ List<DispatchAnchor> dispatchAnchorsFromRounds(
   for (final Map<String, Object?> round in rounds) {
     final Object? roundId = round['id'];
     if (roundId is! String || roundId.isEmpty) continue;
-    final Object? rawEvents = round['processEvents'];
-    if (rawEvents is! List<Object?>) continue;
-    for (final DispatchSidText item in dispatchSidTextsFromEvents(rawEvents)) {
-      if (!seen.add(_entryKey(item.sid, roundId))) continue;
+    final Object? rawRecords = round['dispatchedTo'];
+    if (rawRecords is! List<Object?>) continue;
+    for (final Object? raw in rawRecords) {
+      if (raw is! Map<String, Object?>) continue;
+      final String? sid = _stringOf(raw['sid']);
+      if (sid == null) continue;
+      if (!seen.add(_entryKey(sid, roundId))) continue;
       out.add(
         DispatchAnchor(
-          sid: item.sid,
+          sid: sid,
           roundId: roundId,
-          text: item.text,
-          via: item.via,
+          text: _stringOf(raw['text']) ?? '',
+          via: _stringOf(raw['via']) ?? 'delegate',
         ),
       );
     }
@@ -227,10 +127,10 @@ List<DispatchAnchor> dispatchAnchorsFromRounds(
 ///
 /// 规则（对齐 PC `renderDispatchCards`）：
 ///   1. 存在性只认 [dispatchedSessions]：清单里没有的 sid 一律不出卡（残留快照不编卡）；
-///   2. 同 sid 的每个锚点各出一张卡，钉在该锚点轮之后；同一 `(sid, roundId)` 只出一张；
-///   3. 锚点轮不在当前轮次窗口（60 轮裁剪）⇒ 该卡落流尾；
-///   4. 清单里有、但整轮解析不出锚点（事件被 50 条裁剪 / 旧宿主无过程事件）⇒ 落流尾，
-///      不凭空消失（PC 同一兜底心智）。
+///   2. 同 sid 的每个记录各出一张卡，钉在该记录轮之后；同一 `(sid, roundId)` 只出一张；
+///   3. 记录随所在轮到达 ⇒ 记录轮被 60 轮窗口裁掉时记录一并消失，按「无记录」兜底；
+///   4. 清单里有、但没有该会话的任何派发记录 ⇒ **对齐 PC**：只有正在跑时先落一张
+///      无锚卡（等回执），已收场不凭存在性编卡。
 ///
 /// @param rounds 当前会话快照轮次（顺序即展示顺序）
 /// @param dispatchedSessions 宿主派发清单（存在性唯一闸门）
@@ -246,12 +146,6 @@ List<DispatchTimelineItem> buildDispatchTimeline({
       <String, List<DispatchAnchor>>{};
   for (final DispatchAnchor anchor in dispatchAnchorsFromRounds(rounds)) {
     (anchorsBySid[anchor.sid] ??= <DispatchAnchor>[]).add(anchor);
-  }
-  // 锚点只能钉在本窗口真实存在的轮上；不存在的轮 = 已裁掉，退化为流尾。
-  final Set<String> roundIds = <String>{};
-  for (final Map<String, Object?> round in rounds) {
-    final Object? roundId = round['id'];
-    if (roundId is String && roundId.isNotEmpty) roundIds.add(roundId);
   }
   final Map<String, List<DispatchCardSpec>> cardsAfterRound =
       <String, List<DispatchCardSpec>>{};
@@ -281,22 +175,17 @@ List<DispatchTimelineItem> buildDispatchTimeline({
     final List<DispatchAnchor> anchors =
         anchorsBySid[meta.sid] ?? const <DispatchAnchor>[];
     if (anchors.isEmpty) {
-      tailCards.add(cardFor(meta));
+      // 记录缺失（旧宿主 / 该会话本轮无记录）：与 PC 同一兜底——只在「正在跑」时
+      // 先出一张无锚卡落流尾；已收场不凭存在性编卡（否则残留清单会凭空插卡）。
+      if (runningIds.contains(meta.sid)) tailCards.add(cardFor(meta));
       continue;
     }
     for (final DispatchAnchor anchor in anchors) {
       if (!seenIdentity.add(_entryKey(meta.sid, anchor.roundId))) continue;
-      final DispatchCardSpec card = cardFor(
-        meta,
-        roundId: anchor.roundId,
-        text: anchor.text,
+      // 记录由本窗口的轮携带 ⇒ 记录轮必然在当前轮次里，直接钉在它之后。
+      (cardsAfterRound[anchor.roundId] ??= <DispatchCardSpec>[]).add(
+        cardFor(meta, roundId: anchor.roundId, text: anchor.text),
       );
-      if (roundIds.contains(anchor.roundId)) {
-        (cardsAfterRound[anchor.roundId] ??= <DispatchCardSpec>[]).add(card);
-      } else {
-        // 锚点轮被快照窗口裁掉：仍在派发清单里 ⇒ 落流尾，不丢卡。
-        tailCards.add(cardFor(meta, text: anchor.text));
-      }
     }
   }
 
@@ -335,35 +224,8 @@ int roundIndexForText(List<Map<String, Object?>> rounds, String text) {
 /// 身份键：带长度前缀，避免 sid / roundId 含分隔符时串键（与 PC 同形）。
 String _entryKey(String sid, String roundId) => '${sid.length}:$sid:$roundId';
 
-/// 回执是否「业务已受理」（只对派发工具成立）。
-bool _isAcceptedDispatchResult(String name, Map<String, Object?> payload) {
-  if (payload['ok'] != true) return false;
-  if (name != CREATE_SESSION_TOOL_NAME && name != SEND_TO_SESSION_TOOL_NAME) {
-    return false;
-  }
-  final Object? summary = payload['summary'];
-  if (summary is! String) return false;
-  return _acceptedResultPattern.hasMatch(summary);
-}
-
-/// 解析工具 args（宿主下发为 JSON 字符串；也容忍已是对象）。
-Map<String, Object?> _parseToolArgs(Object? raw) {
-  if (raw is Map<String, Object?>) return raw;
-  if (raw is! String || raw.isEmpty) return const <String, Object?>{};
-  try {
-    final Object? decoded = jsonDecode(raw);
-    if (decoded is Map<String, Object?>) return decoded;
-  } on FormatException {
-    // 坏 JSON = 无参数（与宿主 parseToolArgs 同口径），不拖垮整轮解析
-  }
-  return const <String, Object?>{};
-}
-
 /// 取非空字符串字段（缺失 / 类型不符 / 空串 = null）。
 String? _stringOf(Object? value) {
   if (value is String && value.isNotEmpty) return value;
   return null;
 }
-
-/// 取工具 args 里的非空字符串参数。
-String? _argString(Map<String, Object?> args, String key) => _stringOf(args[key]);
