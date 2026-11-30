@@ -171,14 +171,19 @@ jobs:
           APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n1)
           CERTS=$("$APKSIGNER" verify --print-certs "$APK")
           echo "$CERTS"
-          DN=$(printf '%s\n' "$CERTS" | grep 'Signer #1 certificate DN:' | head -n1)
+          # 新版 build-tools 输出是 `V2 Signer: certificate DN:`，旧版是 `Signer #1 certificate DN:`
+          DN=$(printf '%s\n' "$CERTS" | grep -E 'certificate DN:' | head -n1 || true)
+          if [ -z "$DN" ]; then
+            echo "::error::未从 apksigner 输出解析到证书 DN"; exit 1
+          fi
           if printf '%s' "$DN" | grep -q 'CN=Android Debug'; then
             echo "::error::产物是 debug 签名（$DN）——发布链拒绝上传"; exit 1
           fi
 
           AAPT=$(find "${ANDROID_HOME}/build-tools" \( -name aapt -o -name aapt2 \) | sort -V | tail -n1)
-          BADGING=$("$AAPT" dump badging "$APK" | head -n1)
-          echo "$BADGING"
+          # 不接 head：aapt 输出较长，head 提前关闭会让其吃 SIGPIPE，配合 pipefail 会假失败
+          BADGING=$("$AAPT" dump badging "$APK")
+          echo "$BADGING" | sed -n '1p'
           PKG=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
           VC=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
           VN=$(printf '%s\n' "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
