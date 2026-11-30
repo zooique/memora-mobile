@@ -21,6 +21,9 @@ import 'package:memora_mobile/memora_mobile.dart';
 import 'assistant_tasks_page.dart';
 import 'attachment_picker.dart';
 import 'connection_controller.dart';
+// 宝对话流内的派活卡：时间线排布判据（纯函数）与卡片组件分开，页面只负责接线。
+import 'dispatch_cards.dart';
+import 'dispatch_session_card.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
 import 'files_page.dart';
 
@@ -33,14 +36,17 @@ import 'files_page.dart';
 class SessionDetailPage extends StatefulWidget {
   /// 构造详情页（真实会话）。
   ///
-  /// @param controller 连接控制器（与列表页同一份）
-  /// @param sid        会话定址
-  /// @param title      列表页带来的标题（仅展示；不承担定址）
+  /// @param controller       连接控制器（与列表页同一份）
+  /// @param sid              会话定址
+  /// @param title            列表页带来的标题（仅展示；不承担定址）
+  /// @param initialFocusText 派活卡点击带来的「派活原文」：快照落地后滚到该轮；
+  ///                         null = 停在最新轮（默认行为）
   const SessionDetailPage({
     super.key,
     required this.controller,
     required this.sid,
     required this.title,
+    this.initialFocusText,
   }) : draftRole = null;
 
   /// 构造草稿页（新建会话的空白页，尚未在 PC 上创建任何会话）。
@@ -52,7 +58,8 @@ class SessionDetailPage extends StatefulWidget {
     required this.controller,
     this.draftRole,
   }) : sid = '',
-       title = '新对话';
+       title = '新对话',
+       initialFocusText = null;
 
   /// 连接控制器。
   final BridgeConnectionController controller;
@@ -65,6 +72,9 @@ class SessionDetailPage extends StatefulWidget {
 
   /// 草稿页选定的角色包名；真实会话页恒为 null。
   final String? draftRole;
+
+  /// 打开后要定位的派活原文（null = 不定位，停在最新轮）。
+  final String? initialFocusText;
 
   @override
   State<SessionDetailPage> createState() => _SessionDetailPageState();
@@ -90,6 +100,18 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 两次都 notify；且生成中的每个增量也 notify。只有「快照落地后第一次」才该瞬移到底，
   /// 否则用户翻历史看旧轮时会被增量反复拽回底部。sid 变化即新会话，重新定位一次。
   String _bottomSnappedSid = '';
+
+  /// 待定位的派活原文（从派活卡点进来时由 `initialFocusText` 带入；定位一次即消费）。
+  ///
+  /// 为什么不直接用 `widget.initialFocusText`：定位要等快照落地，且只做一次；
+  /// 每次 `_onChanged` 都读 widget 值会在快照替换后反复把用户拽回同一轮。
+  late String? _pendingFocusText;
+
+  /// 已定位轮 id（ListView 用它把 [GlobalKey] 挂到目标轮上，做 `ensureVisible`）。
+  String? _focusRoundId;
+
+  /// 目标轮的定位钥匙（每次定位新建；不跨会话 / 跨轮复用）。
+  GlobalKey _focusKey = GlobalKey();
 
   /// 距底部是否超过阈值（决定「一键到底」按钮显隐；在底部时按钮是死键，不显示）。
   bool _awayFromBottom = false;
@@ -120,6 +142,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   @override
   void initState() {
     super.initState();
+    // 派活原文只在打开时取一次：后续 `didUpdateWidget` 不刷新定位目标（同页不换会话）。
+    _pendingFocusText = widget.initialFocusText;
     widget.controller.addListener(_onChanged);
     _scroll.addListener(_onScroll);
     // 只有真实会话才订阅；草稿页此时在 PC 上还不存在，发 sub 会被宿主拒绝。
@@ -173,7 +197,25 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         view.rounds.isNotEmpty &&
         _bottomSnappedSid != view.sid) {
       _bottomSnappedSid = view.sid;
-      _scrollToBottom(animated: false);
+      final String? focus = _pendingFocusText;
+      final int focusIndex =
+          focus == null ? -1 : roundIndexForText(view.rounds, focus);
+      // 原文只消费一次：快照后续增量替换轮次时不重复拽回同一轮。
+      _pendingFocusText = null;
+      final Object? focusRoundId = focusIndex >= 0
+          ? view.rounds[focusIndex]['id']
+          : null;
+      if (focusRoundId is String && focusRoundId.isNotEmpty) {
+        _focusRoundId = focusRoundId;
+        _focusKey = GlobalKey();
+        // 先让本次 setState 把目标轮（带 key）构建出来，再按实际布局滚动。
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _scrollToFocusKey(),
+        );
+      } else {
+        // 没有派活原文 / 目标轮不在当前窗口：停在最新轮（打开会话的默认行为）。
+        _scrollToBottom(animated: false);
+      }
     }
     setState(() {});
   }
@@ -348,6 +390,64 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     });
   }
 
+  /// 滚动到派活卡对应的目标轮（通过挂在目标轮上的 [GlobalKey] 精确定位）。
+  ///
+  /// 为什么逐屏扫描而不是 `index * 固定行高`：一轮正文高度可能从几十到几千像素
+  /// （Markdown / 工具时间线），估算偏移会把用户丢到错误位置；这里每次只前进约一屏，
+  /// 目标轮被 `ListView.builder` 构建后立刻 `ensureVisible` 命中即停（有界 64 步）。
+  Future<void> _scrollToFocusKey() async {
+    for (int step = 0; step < 64; step++) {
+      if (!mounted || !_scroll.hasClients) return;
+      final BuildContext? target = _focusKey.currentContext;
+      if (target != null) {
+        await Scrollable.ensureVisible(
+          target,
+          // 目标轮停在视口上方 15% 处：能看到它前面的上下文，不是贴顶。
+          alignment: 0.15,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+        return;
+      }
+      final ScrollPosition position = _scroll.position;
+      if (position.pixels >= position.maxScrollExtent - 1) return;
+      position.jumpTo(
+        (position.pixels + position.viewportDimension * 0.8).clamp(
+          0.0,
+          position.maxScrollExtent,
+        ),
+      );
+      // 等这一帧布局完成，目标轮才可能进入 builder 的构建范围。
+      await WidgetsBinding.instance.endOfFrame;
+    }
+  }
+
+  /// 打开派活卡指向的会话（本地导航，不发任何远程命令）。
+  ///
+  /// 拿到派活原文 [DispatchCardSpec.text] 时带进详情页做轮次定位；拿不到就打开并停在
+  /// 最新轮。返回后与「宝任务页」同一套补救：单槽 activeView 可能已被别的详情页覆盖，
+  /// 需要按本页 sid 重新订阅（否则返回后永久转圈）。
+  Future<void> _openDispatched(DispatchCardSpec card) async {
+    final String? focusText = card.text;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => SessionDetailPage(
+          controller: widget.controller,
+          sid: card.sid,
+          title: card.title,
+          initialFocusText: (focusText == null || focusText.isEmpty)
+              ? null
+              : focusText,
+        ),
+      ),
+    );
+    if (!mounted || _sid.isEmpty) return;
+    // 只看了目标会话的列表 / 没真正替换本页视图时不需要重拉，避免闪一次加载态。
+    if (_sessionView() != null) return;
+    _bottomSnappedSid = '';
+    unawaited(widget.controller.openSession(_sid));
+  }
+
   /// 会话级角色名：会话列表里记录的 `SessionMeta.activeRolePackName`（没有 = null）。
   ///
   /// 为什么不拿轮上的 meta 当会话角色：快照裁剪只留尾部 N 条，长轮重开时 meta 早已被裁掉。
@@ -367,12 +467,75 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     return null;
   }
 
+  /// 构建一轮对话（工作会话与宝共用同一组件，形态由 [RoundForm] 分叉）。
+  ///
+  /// 抽成方法的原因：宝会话的时间线要在轮之间插派活卡，`itemBuilder` 仍按「轮下标」
+  /// 复用同一份构造；复制一份 RoundCard 会让形态 / 附件 / 改动清单判据长出第二处。
+  ///
+  /// @param view         当前会话视图（唯一数据源）
+  /// @param index        `view.rounds` 里的轮下标
+  /// @param recordedRole 会话级角色（本轮 meta 被裁剪时的兜底）
+  Widget _buildRoundCard(
+    SessionView view,
+    int index,
+    String? recordedRole,
+  ) {
+    final Map<String, Object?> round = view.rounds[index];
+    final Object? roundId = round['id'];
+    // 只有派活卡点进来的目标轮挂 GlobalKey：每轮都挂会让 key 频繁换主、丢失元素复用。
+    final bool focused =
+        _focusRoundId != null && roundId is String && roundId == _focusRoundId;
+    return RoundCard(
+      key: focused ? _focusKey : null,
+      round: round,
+      // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
+      sessionRole: recordedRole,
+      // 形态分叉唯一判据：宿主下发的宝会话指针（手机零推断、不靠标题猜）。
+      // 用当前 _sid 而非 widget.sid：草稿页首条发送后会换成真实 sid。
+      form: _sid == widget.controller.assistantSid
+          ? RoundForm.assistant
+          : RoundForm.self,
+      // 已发图的本地留影（显示投影；宿主 ImageRef 仍是唯一真值）
+      imageCache: widget.controller.sentImages,
+      // 历史 / PC 图按需从宿主取字节（blob 通道）
+      imageLoader: (String ref, String? mime) =>
+          widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
+      // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
+      onOpenChangedFile: (String path) {
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => FileViewPage(
+              api: widget.controller,
+              root: 0,
+              path: path,
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final SessionView? view = _sessionView();
     final bool connected =
         widget.controller.status == BridgeConnectionStatus.connected;
     final ColorScheme colors = Theme.of(context).colorScheme;
+    // 派活卡只在宝会话页渲染：判据与「宝任务」入口同一事实（宿主下发的 assistantSid），
+    // 普通工作会话没有派发语义，不能把宝的派发卡画进别人的流里。
+    final bool isAssistantSession =
+        !_isDraft &&
+        widget.controller.assistantSid != null &&
+        _sid == widget.controller.assistantSid;
+    final List<DispatchTimelineItem>? dispatchTimeline =
+        (view != null && isAssistantSession)
+        ? buildDispatchTimeline(
+            rounds: view.rounds,
+            dispatchedSessions: widget.controller.dispatchedSessions,
+            runningIds: widget.controller.runningSessionIds,
+            titleFor: widget.controller.dispatchedTitleFor,
+          )
+        : null;
     // 会话级角色：先看最近一轮的身份（PC 中途切换角色后最新），再看会话元数据记录。
     // 两处都没有就不显示——不编一个 'AI' 占位冒充当前角色。
     // 草稿页还没有任何会话事实，只能显示**用户刚选的角色**（这是输入，不是对 PC 落成值的断言）。
@@ -446,35 +609,35 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                             horizontal: 12,
                             vertical: 8,
                           ),
-                          itemCount: view.rounds.length,
-                          itemBuilder: (BuildContext context, int index) =>
-                              RoundCard(
-                                round: view.rounds[index],
-                                // 本轮 meta 缺失（快照裁剪只留尾部）时用会话级角色兜底
-                                sessionRole: recordedRole,
-                                // 形态分叉唯一判据：宿主下发的宝会话指针（手机零推断、不靠标题猜）。
-                                // 用当前 _sid 而非 widget.sid：草稿页首条发送后会换成真实 sid。
-                                form: _sid == widget.controller.assistantSid
-                                    ? RoundForm.assistant
-                                    : RoundForm.self,
-                                // 已发图的本地留影（显示投影；宿主 ImageRef 仍是唯一真值）
-                                imageCache: widget.controller.sentImages,
-                                // 历史 / PC 图按需从宿主取字节（blob 通道）
-                                imageLoader: (String ref, String? mime) =>
-                                    widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
-                                // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
-                                onOpenChangedFile: (String path) {
-                                  Navigator.of(context).push(
-                                    MaterialPageRoute<void>(
-                                      builder: (_) => FileViewPage(
-                                        api: widget.controller,
-                                        root: 0,
-                                        path: path,
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
+                          // 宝会话用「轮 + 派活卡」的扁平时间线；普通会话仍是纯轮次列表。
+                          itemCount:
+                              dispatchTimeline?.length ?? view.rounds.length,
+                          itemBuilder: (BuildContext context, int index) {
+                            final List<DispatchTimelineItem>? timeline =
+                                dispatchTimeline;
+                            if (timeline == null) {
+                              return _buildRoundCard(
+                                view,
+                                index,
+                                recordedRole,
+                              );
+                            }
+                            final DispatchTimelineItem item = timeline[index];
+                            if (item is DispatchCardItem) {
+                              return DispatchSessionCard(
+                                key: ValueKey<String>(
+                                  'dispatch-card-${item.card.identity}',
+                                ),
+                                card: item.card,
+                                onTap: () => _openDispatched(item.card),
+                              );
+                            }
+                            return _buildRoundCard(
+                              view,
+                              (item as DispatchRoundItem).roundIndex,
+                              recordedRole,
+                            );
+                          },
                         ),
                 ),
                 // 一键到底：只在离底超过阈值时显形（在底部时是死键，不显示）。

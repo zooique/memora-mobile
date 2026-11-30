@@ -95,7 +95,46 @@ void main() {
         sessionListOk.sessions.first.messageCount == 2);
     _check('archivedIds', sessionListOk.archivedIds.length == 1);
     _check('assistantSid 可缺省', sessionListOk.assistantSid == null);
+    // 旧宿主没有派发键：按空表降级（不显示派活卡 / 运行态），不是契约违规。
+    _check('旧帧缺 dispatchedSessions 降级为空', sessionListOk.dispatchedSessions.isEmpty);
+    _check('旧帧缺 runningIds 降级为空', sessionListOk.runningIds.isEmpty);
   }
+
+  // ③b-2 派发清单 + 在跑集合（可选键；形状对齐宿主 buildSessionListOkFrame）
+  const dispatchedJson =
+      '{"t":"session_list_ok","ch":"ctl","sessions":[],"archivedIds":[],'
+      '"assistantSid":"assist-1",'
+      '"dispatchedSessions":[{"sid":"w-1","title":"工作会话","via":"create"}],'
+      '"runningIds":["w-1"]}';
+  final dispatchedList = parseFrame(dispatchedJson);
+  _check(
+    'dispatchedSessions 解析为 DispatchedSession',
+    dispatchedList is SessionListOkFrame &&
+        dispatchedList.dispatchedSessions.length == 1 &&
+        dispatchedList.dispatchedSessions.first.sid == 'w-1' &&
+        dispatchedList.dispatchedSessions.first.title == '工作会话' &&
+        dispatchedList.dispatchedSessions.first.via == 'create',
+  );
+  _check(
+    'runningIds 解析',
+    dispatchedList is SessionListOkFrame &&
+        dispatchedList.runningIds.length == 1 &&
+        dispatchedList.runningIds.first == 'w-1',
+  );
+  _check(
+    'dispatchedSessions 元素非对象抛错',
+    _throwsOn(
+      '{"t":"session_list_ok","ch":"ctl","sessions":[],"archivedIds":[],'
+      '"dispatchedSessions":[1]}',
+    ),
+  );
+  _check(
+    'runningIds 元素非字符串抛错',
+    _throwsOn(
+      '{"t":"session_list_ok","ch":"ctl","sessions":[],"archivedIds":[],'
+      '"runningIds":[1]}',
+    ),
+  );
 
   // ③c 上行握手帧：直连口令 ⇒ mode=direct，且 phoneFp 原样进帧
   final helloUp = buildHelloFrame(

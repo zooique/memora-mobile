@@ -269,6 +269,18 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 留存区标记（宿主下发；分档判据的真源，不是手机推断）。
   Set<String> archivedIds = const <String>{};
 
+  /// 宝派发过的工作会话清单（宿主 `session_list_ok.dispatchedSessions`）。
+  ///
+  /// 只在列表刷新 / 首连时更新（契约即如此）：它不是实时活动流，别拿它推断
+  /// 「刚刚有没有新派发」。旧宿主缺该键 = 空表 ⇒ 宝会话页不显示任何派活卡。
+  List<DispatchedSession> dispatchedSessions = const <DispatchedSession>[];
+
+  /// 派发清单内正在跑流的会话 id（宿主 `session_list_ok.runningIds`）。
+  ///
+  /// 唯一用途 = 派活卡上的运行中小圆点。**不是**全局在跑集合，也不随会话帧更新；
+  /// 列表刷新才变（已知边界，见台账未闭合项）。不要用它判断某会话当前能否发送。
+  Set<String> runningSessionIds = const <String>{};
+
   /// 助手（宝）会话 id（宿主下发；主页「Memora 宝」入口的唯一来源）
   ///
   /// 为什么由宿主给而不是手机推断：宝的 sid 是工作区指针，手机零缓存（方案 §16 口径）；
@@ -320,6 +332,12 @@ final class BridgeConnectionController extends ChangeNotifier
     }
     return null;
   }
+
+  /// 派活卡的展示名：按 sid 查会话列表，查不到回落 sid（不编名字、不空着）。
+  ///
+  /// 为什么不直接用 `dispatchedSessions[].title`：列表项是同一份宿主标题真源，
+  /// 卡片与任务页 / 主页必须显示同一事实；派发清单里的 title 只作契约字段透传。
+  String dispatchedTitleFor(String sid) => titleFor(sid) ?? sid;
 
   /// 文件能力是否由 PC 声明（`hello_ok.caps` 含 `fs`）。
   ///
@@ -904,6 +922,9 @@ final class BridgeConnectionController extends ChangeNotifier
         .where((SessionSummary item) => item.sessionId != list.assistantSid)
         .toList(growable: false);
     assistantSid = list.assistantSid;
+    // 派发清单 / 在跑集合与列表同批到达：一起落、一起被下一次列表覆盖（不另存副本）。
+    dispatchedSessions = list.dispatchedSessions;
+    runningSessionIds = list.runningIds.toSet();
   }
 
   /// 局部更新某会话的待审批数（提醒到达 / 裁决完成时用；不重拉整张列表）。
@@ -934,6 +955,9 @@ final class BridgeConnectionController extends ChangeNotifier
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
     activeView = null;
+    // 派发清单 / 在跑集合同属这条连接的列表快照：断开即失效，不让小圆点在断线后继续转
+    dispatchedSessions = const <DispatchedSession>[];
+    runningSessionIds = const <String>{};
     // 能力声明属于这条连接：断开即失效（新连接由新的 hello_ok 重新声明）
     _caps = const <String>{};
     final RemoteBridge? client = _client;

@@ -160,6 +160,58 @@ void main() {
         framePayload['args'] == inputPayload['args'],
   );
 
+  // ④ 会话列表（含可选派发清单 / 在跑集合）：字段逐字来自宿主样本
+  final listInput = _readJson('$dir/session_list.ok.input.json');
+  final listFrame = _parseFrame('$dir/session_list.ok.frame.json');
+  _check('session_list_ok 帧类型', listFrame is SessionListOkFrame);
+  if (listFrame is SessionListOkFrame) {
+    final Object? inputSessions = listInput['sessions'];
+    _check(
+      'session_list 会话数镜像',
+      inputSessions is List<Object?> &&
+          listFrame.sessions.length == inputSessions.length,
+    );
+    final Object? inputDispatched = listInput['dispatchedSessions'];
+    _check(
+      'input 含派发清单',
+      inputDispatched is List<Object?> && inputDispatched.isNotEmpty,
+    );
+    if (inputDispatched is List<Object?>) {
+      _check(
+        '派发清单条数镜像',
+        listFrame.dispatchedSessions.length == inputDispatched.length,
+      );
+      final Object? firstRaw = inputDispatched.first;
+      if (firstRaw is Map<String, Object?> &&
+          listFrame.dispatchedSessions.isNotEmpty) {
+        final DispatchedSession first = listFrame.dispatchedSessions.first;
+        _check(
+          '派发清单字段逐字镜像',
+          first.sid == firstRaw['sid'] &&
+              first.title == firstRaw['title'] &&
+              first.via == firstRaw['via'],
+        );
+      }
+    }
+    final Object? inputRunning = listInput['runningIds'];
+    _check(
+      'input 含在跑集合',
+      inputRunning is List<Object?> && inputRunning.isNotEmpty,
+    );
+    if (inputRunning is List<Object?>) {
+      _check(
+        '在跑集合条数镜像',
+        listFrame.runningIds.length == inputRunning.length,
+      );
+      if (inputRunning.isNotEmpty) {
+        _check(
+          '在跑集合首项镜像',
+          listFrame.runningIds.first == inputRunning.first,
+        );
+      }
+    }
+  }
+
   if (_failures > 0) {
     stderr.writeln('FIXTURE_SMOKE failed: $_failures');
     exitCode = 1;

@@ -300,15 +300,47 @@ final class SessionSummary {
   );
 }
 
+/// 宿主派发清单的一行（`session_list_ok.dispatchedSessions` 元素）。
+///
+/// 形状与宿主 `SessionListOkFrame.dispatchedSessions` 同构（sid / title / via）。
+/// 手机只把它当「派活卡的存在性与展示名」读口；卡插在哪一轮由快照过程事件现场解析
+/// （身份 = sid + roundId，见 `ui/dispatch_cards.dart`），不在本类里承担位置语义。
+final class DispatchedSession {
+  const DispatchedSession({required this.sid, required this.title, this.via});
+
+  /// 从一条 JSON 对象构造；缺 `sid` 即抛（没有定址键的派发清单无法导航）。
+  factory DispatchedSession.fromJson(Map<String, Object?> json) {
+    return DispatchedSession(
+      sid: _requireString(json, 'sid'),
+      title: _optionalString(json, 'title') ?? '',
+      via: _optionalString(json, 'via'),
+    );
+  }
+
+  /// 派发目标会话 id。
+  final String sid;
+
+  /// 宿主下发的展示名（空串 = 宿主没有真名；手机仍按 sid 查会话列表，缺省回落 sid）。
+  final String title;
+
+  /// 派发形态（`delegate` / `create`；原始字符串透传，未知取值不收窄）。
+  final String? via;
+}
+
 /// 会话列表应答（`t:"session_list_ok"`）。
 final class SessionListOkFrame extends WireFrame {
   const SessionListOkFrame({
     required this.sessions,
     required this.archivedIds,
     required this.assistantSid,
+    this.dispatchedSessions = const <DispatchedSession>[],
+    this.runningIds = const <String>[],
   });
 
   /// 从 `session_list_ok` 封套构造；`sessions` 元素不是对象即抛。
+  ///
+  /// `dispatchedSessions` / `runningIds` 是**可选键**：旧宿主不下发时按空表降级
+  /// （= 不显示派活卡 / 不显示运行态），不是契约违规；键存在但形状不符才抛。
   factory SessionListOkFrame.fromEnvelope(Map<String, Object?> envelope) {
     final List<Object?> raw = _requireList(envelope, 'sessions');
     final List<SessionSummary> sessions = <SessionSummary>[];
@@ -318,10 +350,26 @@ final class SessionListOkFrame extends WireFrame {
       }
       sessions.add(SessionSummary.fromJson(item));
     }
+    final List<DispatchedSession> dispatchedSessions = <DispatchedSession>[];
+    for (final Object? item in _optionalList(envelope, 'dispatchedSessions')) {
+      if (item is! Map<String, Object?>) {
+        throw const FrameFormatException('字段 dispatchedSessions 的元素必须是对象');
+      }
+      dispatchedSessions.add(DispatchedSession.fromJson(item));
+    }
+    final List<String> runningIds = <String>[];
+    for (final Object? item in _optionalList(envelope, 'runningIds')) {
+      if (item is! String || item.isEmpty) {
+        throw const FrameFormatException('字段 runningIds 的元素必须是非空字符串');
+      }
+      runningIds.add(item);
+    }
     return SessionListOkFrame(
       sessions: sessions,
       archivedIds: _requireStringList(envelope, 'archivedIds'),
       assistantSid: _optionalString(envelope, 'assistantSid'),
+      dispatchedSessions: dispatchedSessions,
+      runningIds: runningIds,
     );
   }
 
@@ -333,6 +381,12 @@ final class SessionListOkFrame extends WireFrame {
 
   /// 助手会话 id（可能缺省）。
   final String? assistantSid;
+
+  /// 宝派发过的工作会话清单（缺省 / 旧宿主 = 空表，不显示派活卡）。
+  final List<DispatchedSession> dispatchedSessions;
+
+  /// 派发清单内正在跑流的会话 id（缺省 = 不显示运行态；不是全局在跑集合）。
+  final List<String> runningIds;
 }
 
 /// 新建会话回执（`t:"session_created"`）。
@@ -435,6 +489,17 @@ final class RoleListOkFrame extends WireFrame {
 
   /// 用户级默认角色包名（null = 没设过）。
   final String? defaultName;
+}
+
+/// 取可选数组字段（缺省 / null = 空表；类型不符即违规）。
+///
+/// 与 `_requireList` 的边界：可选项「缺省」是旧宿主的兼容面（降级为空），
+/// 而「存在但不是数组」是契约违规——静默当空表会把宿主 bug 伪装成「没有数据」。
+List<Object?> _optionalList(Map<String, Object?> map, String key) {
+  final Object? value = map[key];
+  if (value == null) return const <Object?>[];
+  if (value is List<Object?>) return value;
+  throw FrameFormatException('字段 $key 必须是数组');
 }
 
 /// 取可选整数字段（缺省或 null = null；类型不符即违规）。
