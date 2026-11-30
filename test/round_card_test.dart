@@ -285,7 +285,7 @@ void main() {
     expect(find.byTooltip('引用此回答'), findsNothing);
   });
 
-  testWidgets('用户气泡 footer：复制本条 / 引用此气泡 / 时间，且在 SelectableText 外',
+  testWidgets('用户气泡 footer：复制与时间两种形态都在，引用只在宝形态',
       (WidgetTester tester) async {
     String? written;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -312,7 +312,7 @@ void main() {
     final String expectedClock =
         '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
 
-    // 两种形态都要有 footer：工作会话与宝会话共用同一份气泡操作。
+    // 两种形态都保留复制与时间；引用只在宝形态出现（与轮底「引用此回答」同一判据）。
     for (final RoundForm form in RoundForm.values) {
       final List<String> quoted = <String>[];
       await tester.pumpWidget(_host(
@@ -322,7 +322,11 @@ void main() {
       ));
 
       expect(find.byTooltip('复制本条'), findsOneWidget);
-      expect(find.byTooltip('引用此气泡'), findsOneWidget);
+      expect(
+        find.byTooltip('引用此气泡'),
+        form == RoundForm.assistant ? findsOneWidget : findsNothing,
+        reason: '$form 的用户气泡引用按钮应与「引用此回答」同判据（仅宝形态）',
+      );
       expect(
         tester.widget<Text>(find.byKey(const ValueKey<String>('user-clock'))).data,
         expectedClock,
@@ -343,14 +347,20 @@ void main() {
       await tester.pump();
       expect(written, '帮我写个开头');
 
-      await tester.tap(find.byTooltip('引用此气泡'));
-      expect(quoted, <String>['帮我写个开头']);
+      if (form == RoundForm.assistant) {
+        await tester.tap(find.byTooltip('引用此气泡'));
+        expect(quoted, <String>['帮我写个开头']);
+      } else {
+        expect(quoted, isEmpty, reason: '工作会话用户气泡不挂引用');
+      }
     }
   });
 
-  testWidgets('未注入引用回调时用户 footer 只留复制与时间', (WidgetTester tester) async {
+  testWidgets('宝形态未注入引用回调时用户 footer 只留复制与时间',
+      (WidgetTester tester) async {
     await tester.pumpWidget(_host(
       _round(assistantText: '回答', createdAt: '2026-11-28T10:05:00.000Z'),
+      form: RoundForm.assistant,
     ));
     expect(find.byTooltip('复制本条'), findsOneWidget);
     expect(find.byTooltip('引用此气泡'), findsNothing);

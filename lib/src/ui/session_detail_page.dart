@@ -588,7 +588,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       imageLoader: (String ref, String? mime) =>
           widget.controller.loadAttachmentBytes(ref: ref, mime: mime),
       // 引用快照出口：助手「引用此回答」与用户「引用此气泡」共用同一单槽。
-      // 按钮是否出现由卡片按 form / 回调判定（助手仅宝形态），这里不重复分叉。
+      // 两个按钮都只在宝形态出现（判据在卡片内按 form 收敛），这里不重复分叉。
       onQuoteAssistant: _setQuote,
       onQuoteUser: _setQuote,
       // 改动清单点击 → 现有文件预览页；root 0 = 主根（与宿主 tracker 同源）
@@ -1329,6 +1329,8 @@ class RoundCard extends StatelessWidget {
 
   /// 「引用此气泡」回调（拿到该条用户原文；null = 不建该按钮）。
   ///
+  /// 仅宝形态（[RoundForm.assistant]）渲染该按钮：工作会话是工程操作面，
+  /// 不挂引用气泡；判据仍是 [form]，调用方传 null 只是一道冗余保险。
   /// 与 [onQuoteAssistant] 共用同一份快照出口：谁引用都只上报文本，
   /// 「怎么存、怎么拼、何时清」全在页面单点，卡片不持引用状态。
   final ValueChanged<String>? onQuoteUser;
@@ -1479,7 +1481,9 @@ class RoundCard extends StatelessWidget {
               child: _UserMessageFooter(
                 text: userText,
                 clock: clock,
-                onQuote: onQuoteUser,
+                // 引用只在宝形态出现，与轮底「引用此回答」同一判据；
+                // 工作会话的用户气泡只保留复制本条与时间。
+                onQuote: isAssistant ? onQuoteUser : null,
               ),
             ),
           // 身份行只在工作会话显形（PC 助手形态隐藏普通回答的来源标签；手机无 proactive
@@ -1702,10 +1706,11 @@ class _CardIconButton extends StatelessWidget {
   }
 }
 
-/// 用户气泡外的一行 footer：复制本条 / 引用此气泡 / 时间。
+/// 用户气泡外的一行 footer：复制本条 / 引用此气泡（仅宝形态）/ 时间。
 ///
 /// 不塞进 `SelectableText`：长按选区菜单与按钮手势会互相抢事件。时间与轮底栏
 /// 同源（本轮起点 `createdAt` → `HH:MM`），对应 PC `.msg-user-actions` 的三件套。
+/// 工作会话只保留复制与时间：引用属于宝会话的对话心智，工程操作面不挂。
 class _UserMessageFooter extends StatelessWidget {
   /// 构造用户气泡 footer。
   const _UserMessageFooter({
@@ -1721,6 +1726,8 @@ class _UserMessageFooter extends StatelessWidget {
   final String? clock;
 
   /// 「引用此气泡」回调（null = 不建该按钮，但仍显示复制与时间）。
+  ///
+  /// 是否传值由调用方按形态收敛（宝形态才传），本组件不做形态判断。
   final ValueChanged<String>? onQuote;
 
   @override

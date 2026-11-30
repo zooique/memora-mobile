@@ -4,7 +4,7 @@
 //  1. 胶囊进输入区上方，**不进输入框文本**（快照与输入是两条通道）；
 //  2. 单槽：再引用覆盖，✕ 清空；
 //  3. 发送时逐行加 `> ` 拼成 Markdown 引用块，`\n\n` 接在用户原文前；
-//  4. 「引用此回答」只属于宝形态，工作会话不出现。
+//  4. 「引用此回答」与「引用此气泡」只属于宝形态，工作会话不出现。
 library;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +88,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
+    // 宝形态：每轮的用户气泡 footer 都有引用（与轮底「引用此回答」同判据）。
+    expect(find.byTooltip('引用此气泡'), findsNWidgets(2));
+    expect(find.byTooltip('复制本条'), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey<String>('user-clock')),
+      findsNWidgets(2),
+      reason: '用户气泡 footer 的时间与轮底栏各自保留，不去重',
+    );
+
     // 引用第一条回答。
     await tester.tap(find.byTooltip('引用此回答').first);
     await tester.pump();
@@ -139,6 +148,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.byTooltip('引用此回答'), findsNothing);
+    expect(find.byTooltip('引用此气泡'), findsNothing,
+        reason: '工作会话用户气泡只保留复制与时间');
     expect(find.byTooltip('复制整轮问答'), findsOneWidget);
+    expect(find.byTooltip('复制本条'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('user-clock')), findsOneWidget);
   });
 }
