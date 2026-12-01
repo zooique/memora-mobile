@@ -6,7 +6,7 @@
 name: memora_mobile
 description: memora 手机端客户端核心（独立仓）。契约真源在主仓方案 §6。
 publish_to: none
-version: 0.1.0+1
+version: 0.1.1+1
 
 environment:
   # Flutter 3.50.1 自带 Dart 3.14.0，满足 `^3.9.0`；抬高它会平白提高门槛。
