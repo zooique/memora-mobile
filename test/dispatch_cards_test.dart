@@ -168,7 +168,7 @@ final class _PushBridge implements RemoteBridge {
   Stream<WireFrame> get frames => _frames.stream;
 
   @override
-  Future<HelloOkFrame> open({Duration? connectTimeout}) async {
+  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
     return const HelloOkFrame(
       serverTime: 0,
       pcId: 'test-pc',

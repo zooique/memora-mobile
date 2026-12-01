@@ -23,6 +23,7 @@ import 'dart:typed_data';
 
 import '../contract/frame.dart';
 import 'pinned_tls_client.dart';
+import 'remote_timeouts.dart';
 
 /// 宿主以 `err` 帧拒绝了本次请求或握手。
 final class BridgeErrorException implements Exception {
@@ -46,6 +47,18 @@ final class BridgeErrorException implements Exception {
       'BridgeErrorException($phase, $code${message == null ? '' : ', $message'})';
 }
 
+/// hello 已发出、但在批准时限内没有等到宿主应答。
+///
+/// 与普通 [TimeoutException] 分开的类型：建连超时说明这个端点拨不通，可以换地址再试；
+/// 而 hello 超时说明「已经连上这台 PC，只是批准窗口没等到」——换端点只会再弹一次窗，
+/// 调用方必须据此中止回退（见 `BridgeConnectionController._connectSaved`）。
+final class HandshakeTimeoutException extends TimeoutException {
+  /// 构造。
+  ///
+  /// @param message 可读原因（进日志 / 错误文案）
+  HandshakeTimeoutException(String message) : super(message);
+}
+
 /// 单帧等待上限（超过即判定链路异常，避免 await 永久挂起）。
 const Duration _frameTimeout = Duration(seconds: 15);
 
@@ -63,8 +76,12 @@ abstract interface class RemoteBridge {
   /// 下行帧流（旁听用；请求-应答仍走各自 await）。
   Stream<WireFrame> get frames;
 
-  /// 建连并完成 hello 握手（`connectTimeout` 是本次 open 的总时限）。
-  Future<HelloOkFrame> open({Duration? connectTimeout});
+  /// 建连并完成 hello 握手。
+  ///
+  /// @param connectTimeout 连接阶段（TCP/TLS）上限；null = 沿用平台默认。
+  /// @param helloTimeout hello 应答等待上限；null = 有口令（首次配对）用
+  ///   [remoteApprovalPhaseTimeout]，否则沿用 `connectTimeout` 的剩余预算。
+  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout});
 
   /// 请求会话列表（`timeout` 缺省沿用单帧全局上限）。
   Future<SessionListOkFrame> requestSessionList({Duration? timeout});
@@ -185,14 +202,15 @@ final class BridgeClient implements RemoteBridge {
 
   /// 建立连接并完成 hello 握手。
   ///
-  /// @param connectTimeout **本次 open 的总时限**：TCP/TLS 建连与 hello 应答共享它，
-  ///   不是各自一份（各自一份时一个慢端点最坏会花掉两倍时限，把回退拖长）；
-  ///   null = 沿用既有默认（连接 10s / 帧 15s），不改变旧调用方行为。
-  ///   多端点回退必须传它：否则一个路由不通的端点会把「换地址」拖成几十秒。
+  /// @param connectTimeout 连接阶段上限（TCP/TLS 建连）：只约束建连，不再顺带约束
+  ///   「等 PC 人工批准」。null = 沿用平台默认（旧调用方行为不变）。
+  /// @param helloTimeout hello 应答等待上限；null 时：带口令（首次配对）用
+  ///   [remoteApprovalPhaseTimeout]，否则沿用 `connectTimeout` 的剩余预算。
   /// @returns 宿主 `hello_ok` 帧
   /// @throws BridgeErrorException 宿主以 `err` 拒绝握手
-  /// @throws TimeoutException 宿主在超时内未应答
-  Future<HelloOkFrame> open({Duration? connectTimeout}) async {
+  /// @throws HandshakeTimeoutException hello 已发出但等待应答超时
+  /// @throws TimeoutException 连接阶段超时
+  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
     if (_closed) throw StateError('BridgeClient 已关闭');
     if (_socket != null) throw StateError('BridgeClient 已连接');
     // 单端点总时限的计时起点（null = 旧调用方，不收紧任何阶段）
@@ -206,6 +224,11 @@ final class BridgeClient implements RemoteBridge {
       final Duration left = budget - attemptClock.elapsed;
       return left.isNegative ? Duration.zero : left;
     }
+
+    // 批准阶段时限（真源见 remote_timeouts.dart）：显式传入优先；
+    // 首次配对（带口令）必须用独立的长时限，不能与建连共享 4 秒。
+    final Duration? approvalTimeout =
+        helloTimeout ?? (passcode != null ? remoteApprovalPhaseTimeout : null);
 
     // 两档的差别只在这一处：LAN/直连走 wss + 证书固定，回环档走明文 ws（仅本机）
     HttpClient? client;
@@ -242,13 +265,14 @@ final class BridgeClient implements RemoteBridge {
 
     // 先挂等待再发帧：宿主对合法 hello 的应答可能在任何时刻到达，
     // 「先发后等」会把已到达的帧丢进广播流（无订阅者时即丢失）。
-    // 建连已吃光时限就立即失败：不留下一个没人等的 reply（迟到帧会变成未处理错误）。
-    final Duration? replyTimeout = remainingBudget();
+    // 批准阶段有自己的时限：不把「等用户点允许」算进 4 秒建连预算。
+    final Duration? replyTimeout = approvalTimeout ?? remainingBudget();
     if (replyTimeout != null && replyTimeout <= Duration.zero) {
       throw TimeoutException('端点建连后已用尽单端点时限（$connectTimeout）');
     }
     final Future<WireFrame> reply = _awaitFrame(
       (WireFrame frame) => frame is HelloOkFrame || frame is ErrFrame,
+      timeout: replyTimeout,
     );
     _send(
       buildHelloFrame(
@@ -258,10 +282,16 @@ final class BridgeClient implements RemoteBridge {
         passcode: passcode,
       ).toWireJson(),
     );
-    // 「连上了但不是本宿主」也要及时止损：hello 应答同样受剩余时限约束
-    final WireFrame result = replyTimeout == null
-        ? await reply
-        : await reply.timeout(replyTimeout);
+    // 「连上了但不是本宿主」也要及时止损：hello 应答同样受时限约束
+    final WireFrame result;
+    try {
+      result = await reply;
+    } on TimeoutException {
+      // 到这里 socket 已建立、hello 已发出：换端点重试只会再触发一次批准弹窗
+      throw HandshakeTimeoutException(
+        '等待宿主应答超时（${replyTimeout ?? _frameTimeout}）',
+      );
+    }
     if (result is ErrFrame) {
       throw BridgeErrorException(
         phase: 'handshake',

@@ -21,6 +21,7 @@ import '../contract/pairing_link.dart';
 import '../transport/bridge_client.dart';
 import '../transport/pairing_profile.dart';
 import '../transport/pinned_tls_client.dart';
+import '../transport/remote_timeouts.dart';
 // 过程事件增量合并判据（纯函数，可离线单测；控制器只负责接线）
 import 'process_event_merge.dart';
 // 用户气泡增量合并判据（纯函数，可离线单测；控制器只负责接线）
@@ -245,11 +246,11 @@ final class BridgeConnectionController extends ChangeNotifier
   @visibleForTesting
   final Duration endpointTotalBudget;
 
-  /// 单端点尝试时限的默认值（生产口径）。
-  static const Duration _defaultEndpointAttemptTimeout = Duration(seconds: 4);
+  /// 单端点尝试时限的默认值（生产口径；真源见 `transport/remote_timeouts.dart`）。
+  static const Duration _defaultEndpointAttemptTimeout = remoteConnectPhaseTimeout;
 
-  /// 多端点总预算的默认值（生产口径）。
-  static const Duration _defaultEndpointTotalBudget = Duration(seconds: 12);
+  /// 多端点总预算的默认值（生产口径；首次配对另有含批准窗口的预算）。
+  static const Duration _defaultEndpointTotalBudget = remoteEndpointTotalBudget;
 
   /// 生产工厂：用档案里的身份材料造真连接。
   static RemoteBridge _buildBridgeClient({
@@ -869,31 +870,43 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 端点顺序 = 档案首选 → 附加候选（`hp` 落盘后的顺序）。命中端点会被提升为首选并
   /// 落盘（仅顺序变化时写），下次启动先试它。
   ///
-  /// 时限是**真上限**，不是只看循环开头：每次尝试拿到的时限 = min(单端点时限, 剩余总预算)，
-  /// `open` 与「取会话列表」共用这次尝试的剩余时间（`open` 内部建连与握手也共享它）。
+  /// 时限分两段（真源 = `transport/remote_timeouts.dart`）：
+  ///   - 连接阶段（建连 + 未配对握手）用短时限，拨不通的地址要快速换下一个；
+  ///   - 首次配对的批准阶段单独给长时限——PC 用户看见弹窗、核对指纹、点「允许」
+  ///     是人的操作，不是网络耗时；把它塞进 4 秒会让首装必失败（原始缺陷）。
   ///
   /// 失败分类（不合并成一句「连接失败」）：
   ///   - 宿主有语义应答（`BridgeErrorException`）/ 证书身份不符（TLS 握手）：立即中止，
   ///     **不换端点重试**——换了地址也是同一身份同一决定，重试只会掩盖问题；
-  ///   - 网络不可达 / 超时：继续下一个端点，全部失败后回报「试过哪些地址」。
+  ///   - 首次配对的 hello 超时（[HandshakeTimeoutException]）：已连上这台 PC，
+  ///     只是没等到批准，换端点只会再弹一次窗，同样中止；
+  ///   - 网络不可达 / 建连超时：继续下一个端点，全部失败后回报「试过哪些地址」。
   Future<void> _connectSaved({required String? passcode}) async {
     final PairingProfile? saved = profile;
     if (saved == null) return;
     await _closeClient();
+    // 首次配对（带口令）要等 PC 人工批准：总预算必须把批准窗口包进去
+    final bool pairing = passcode != null;
+    final Duration totalBudget = pairing ? remotePairingTotalBudget : endpointTotalBudget;
     final DateTime startedAt = DateTime.now();
     final List<String> attempted = <String>[];
     Object? lastError;
+    // 总预算剩余（首次配对的批准窗口会吃掉连接阶段预算，取列表要按总预算算）
+    Duration remainingTotal() {
+      final Duration rest = totalBudget - DateTime.now().difference(startedAt);
+      return rest.isNegative ? Duration.zero : rest;
+    }
+
     for (final PairingEndpoint candidate in saved.endpoints) {
-      final Duration remaining =
-          endpointTotalBudget - DateTime.now().difference(startedAt);
+      final Duration remaining = remainingTotal();
       if (remaining <= Duration.zero) break;
       attempted.add(candidate.text);
-      // 单次尝试的时限：不超过单端点上限，也不超过总预算剩余（总预算才是硬上限）
+      // 单次尝试的连接阶段时限：不超过单端点上限，也不超过总预算剩余
       final Duration attemptTimeout = remaining < endpointAttemptTimeout
           ? remaining
           : endpointAttemptTimeout;
       final DateTime attemptDeadline = DateTime.now().add(attemptTimeout);
-      // 这次尝试还剩多少时间（建连 / 握手 / 取列表共享同一个 deadline）
+      // 连接阶段还剩多少时间（建连与未配对握手共享；配对的批准等待不占它）
       Duration left() {
         final Duration rest = attemptDeadline.difference(DateTime.now());
         return rest.isNegative ? Duration.zero : rest;
@@ -906,8 +919,13 @@ final class BridgeConnectionController extends ChangeNotifier
         passcode: passcode,
       );
       try {
-        final HelloOkFrame hello = await client.open(connectTimeout: left());
-        final Duration listTimeout = left();
+        final HelloOkFrame hello = await client.open(
+          connectTimeout: left(),
+          // 首次配对：hello 要等 PC 弹窗批准，用独立的批准时限（null = 沿用建连剩余）
+          helloTimeout: pairing ? remoteApprovalPhaseTimeout : null,
+        );
+        // 配对的批准窗口可能已耗光连接阶段预算：取列表改用总预算剩余
+        final Duration listTimeout = pairing ? remainingTotal() : left();
         if (listTimeout <= Duration.zero) {
           throw TimeoutException('端点 ${candidate.text} 建连后已无剩余时间取会话列表');
         }
@@ -941,7 +959,10 @@ final class BridgeConnectionController extends ChangeNotifier
         return;
       } on Object catch (connectError) {
         await client.close();
-        if (_abortsEndpointFallback(connectError)) {
+        // 首次配对的 hello 超时 = 已连上 PC、只是没等到批准：换端点只会再弹一次窗
+        final bool pairingReplyTimedOut =
+            pairing && connectError is HandshakeTimeoutException;
+        if (_abortsEndpointFallback(connectError) || pairingReplyTimedOut) {
           status = BridgeConnectionStatus.failed;
           error = describeError(connectError);
           _notify();
@@ -1210,6 +1231,10 @@ final class BridgeConnectionController extends ChangeNotifier
     if (error is StateError) return error.message;
     if (error is BridgeErrorException)
       return _describeCode(error.code, error.message);
+    if (error is HandshakeTimeoutException) {
+      // 与「拨不通」分开说：socket 已连上，缺的是 PC 侧人工批准
+      return '已连上 PC，但在等待配对批准时超时：请让 PC 上的人在弹出窗口里点「允许」，然后重试。';
+    }
     if (error is TimeoutException) {
       return '连接超时：请确认手机能访问该地址（同一局域网，或公网地址 / 端口映射正确），且 PC 上的远程桥正在运行。';
     }

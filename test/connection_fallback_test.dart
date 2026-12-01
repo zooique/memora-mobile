@@ -11,11 +11,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:memora_mobile/memora_mobile.dart';
+import 'package:memora_mobile/src/transport/remote_timeouts.dart';
 import 'package:memora_mobile/src/ui/connection_controller.dart';
 
 void main() {
@@ -129,6 +131,37 @@ void main() {
       expect(controller.status, BridgeConnectionStatus.failed);
       // 预算已耗尽 ⇒ 第二个端点根本不该被拨
       expect(attempts, <String>['192.168.1.9:41234']);
+    });
+
+    test('首次配对：连接阶段 4s、批准阶段独立 2min，hello 超时不换端点', () async {
+      final List<String> attempts = <String>[];
+      final _FakeBridge bridge = _FakeBridge(
+        failWith: HandshakeTimeoutException('批准超时'),
+      );
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts.add('$host:$port');
+              return bridge;
+            },
+      );
+
+      await controller.importLinkAndConnect(_pairingLinkWithBackup());
+
+      // 已连上这台 PC、只是没等到批准：换端点只会再弹一次窗
+      expect(attempts, <String>['192.168.1.9:41234']);
+      // 建连仍受 4 秒约束，hello 等待用独立的批准时限
+      expect(bridge.lastConnectTimeout, isNotNull);
+      expect(bridge.lastConnectTimeout!, lessThanOrEqualTo(remoteConnectPhaseTimeout));
+      expect(bridge.lastHelloTimeout, remoteApprovalPhaseTimeout);
+      expect(controller.status, BridgeConnectionStatus.failed);
+      expect(controller.error, contains('等待配对批准'));
     });
   });
 
@@ -245,6 +278,12 @@ final class _FakeBridge implements RemoteBridge {
   /// open 的故意耗时。
   final Duration openDelay;
 
+  /// 最近一次 open 收到的连接阶段时限（断言「没把批准阶段塞进 4 秒」）。
+  Duration? lastConnectTimeout;
+
+  /// 最近一次 open 收到的 hello 等待时限（首次配对必须 = 批准时限）。
+  Duration? lastHelloTimeout;
+
   /// 下行帧流（测试里只用来注入一次连接错误）。
   final StreamController<WireFrame> _frames =
       StreamController<WireFrame>.broadcast();
@@ -253,7 +292,9 @@ final class _FakeBridge implements RemoteBridge {
   Stream<WireFrame> get frames => _frames.stream;
 
   @override
-  Future<HelloOkFrame> open({Duration? connectTimeout}) async {
+  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
+    lastConnectTimeout = connectTimeout;
+    lastHelloTimeout = helloTimeout;
     if (openDelay > Duration.zero) {
       await Future<void>.delayed(openDelay);
     }
@@ -325,4 +366,19 @@ final class _FakeBridge implements RemoteBridge {
   void sendRaw(String jsonText) {
     throw UnimplementedError();
   }
+}
+
+/// 一条最小合法 v2 连接串（含一个附加端点；用于走真实的首次配对路径）。
+String _pairingLinkWithBackup() {
+  String enc(String text) =>
+      base64Url.encode(utf8.encode(text)).replaceAll('=', '');
+  final String key = enc(
+    '-----BEGIN PRIVATE KEY-----\nAAECAwQ=\n-----END PRIVATE KEY-----\n',
+  );
+  final String cert = enc(
+    '-----BEGIN CERTIFICATE-----\nBQYHCAk=\n-----END CERTIFICATE-----\n',
+  );
+  return 'memora-pair://v2?h=192.168.1.9&p=41234&pin=-_--7wECAwQ&c=123456'
+      '&fp=ABCD-1234&ck=$key&cc=$cert&cfp=${'A' * 64}'
+      '&hp=10.0.0.5:41234';
 }
