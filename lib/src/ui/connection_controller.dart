@@ -279,6 +279,18 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 当前档案（未导入 = null）。
   PairingProfile? profile;
 
+  /// 首次配对尚未完成时保留的一次性口令（**只存内存，绝不落盘**）。
+  ///
+  /// 为什么需要：首配失败（批准超时 / 被拒 / 网络断）后档案已落盘但不含口令，
+  /// 若「重新连接」走无口令 hello，宿主只能回 `bad_passcode`——用户唯一出路是
+  /// 重新粘贴连接串。宿主在设备登记成功前不消费口令，所以同一条串立刻重试有效；
+  /// 保留它，让「重新连接」与「导入并连接」落到同一条 `_connectSaved` 路径。
+  ///
+  /// 生命周期（清除点只有两处）：导入连接串时写入；连接成功或宿主明确拒绝
+  /// 口令（`bad_passcode`）时清空。不本地判过期——TTL 真源在宿主，过期同样回
+  /// `bad_passcode` 后走同一清除点；进程重启即丢失（一次性口令不落盘）。
+  String? _pendingPairingPasscode;
+
   /// 会话列表（宿主顺序；只剔除助手会话，留存档保留给主页分档）。
   ///
   /// 为什么不再剔除 archived：契约的 `archivedIds` 注释本就写明「保留供筛选」，
@@ -451,6 +463,8 @@ final class BridgeConnectionController extends ChangeNotifier
     }
     status = BridgeConnectionStatus.connecting;
     _notify();
+    // 口令只留在内存：首配未完成时「重新连接」要用同一条串重试（宿主未消费它）
+    _pendingPairingPasscode = link.passcode;
     final PairingProfileStore? profileStore = store;
     if (profileStore == null) {
       // 无持久化能力也要能连（材料全在内存里），但必须如实说明重启后失效
@@ -494,7 +508,11 @@ final class BridgeConnectionController extends ChangeNotifier
     await _connectSaved(passcode: link.passcode);
   }
 
-  /// 用已保存的档案重连（之后每次启动 / 断线重连都走这里，**不需要口令**）。
+  /// 用已保存的档案重连（之后每次启动 / 断线重连都走这里）。
+  ///
+  /// 首次配对成功后口令已被清空，走无口令 hello（宿主按设备表直接放行）；
+  /// 首配未完成时带上导入时保留的口令——同一条串重试是有效路径，不该掉进
+  /// 「无口令 → bad_passcode → 只能重新粘贴」的死路。
   ///
   /// 已在连接中就直接返回：生命周期恢复与下拉刷新可能同时触发，
   /// 两路并发建连会让后完成的那条覆盖先完成的连接（并多花一次写盘）。
@@ -509,7 +527,7 @@ final class BridgeConnectionController extends ChangeNotifier
     status = BridgeConnectionStatus.connecting;
     error = null;
     _notify();
-    await _connectSaved(passcode: null);
+    await _connectSaved(passcode: _pendingPairingPasscode);
   }
 
   /// App 回到前台时的按需重连（生命周期入口的唯一落点）。
@@ -848,6 +866,8 @@ final class BridgeConnectionController extends ChangeNotifier
     await _closeClient();
     await store?.clear();
     profile = null;
+    // 忘了档案也必须忘掉未完成配对的口令：否则下次「重新连接」会拿旧口令去骚扰 PC
+    _pendingPairingPasscode = null;
     sessions = const <SessionSummary>[];
     archivedIds = const <String>{};
     assistantSid = null;
@@ -938,6 +958,8 @@ final class BridgeConnectionController extends ChangeNotifier
         _client = client;
         status = BridgeConnectionStatus.connected;
         error = null;
+        // 连接成功 = 首次配对已完成（口令已被宿主消费）：内存里的待用口令到此为止
+        _pendingPairingPasscode = null;
         // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）。
         // onError 必须有：socket 静默断掉时把「已连接」如实改成「连接失败」，
         // 否则 UI 会永远显示已连接，生命周期恢复也不会重连。
@@ -959,6 +981,12 @@ final class BridgeConnectionController extends ChangeNotifier
         return;
       } on Object catch (connectError) {
         await client.close();
+        // 宿主明确拒绝了口令（错误 / 过期 / 次数耗尽 / 封禁）：同一口令重试没有意义。
+        // 清掉待用口令，「重新连接」回到「必须重新导入连接串」的语义（错误文案已写明）。
+        if (connectError is BridgeErrorException &&
+            connectError.code == 'bad_passcode') {
+          _pendingPairingPasscode = null;
+        }
         // 首次配对的 hello 超时 = 已连上 PC、只是没等到批准：换端点只会再弹一次窗
         final bool pairingReplyTimedOut =
             pairing && connectError is HandshakeTimeoutException;
@@ -1232,8 +1260,9 @@ final class BridgeConnectionController extends ChangeNotifier
     if (error is BridgeErrorException)
       return _describeCode(error.code, error.message);
     if (error is HandshakeTimeoutException) {
-      // 与「拨不通」分开说：socket 已连上，缺的是 PC 侧人工批准
-      return '已连上 PC，但在等待配对批准时超时：请让 PC 上的人在弹出窗口里点「允许」，然后重试。';
+      // 与「拨不通」分开说：socket 已连上，缺的是 PC 侧人工批准。
+      // 口令在批准成功前不会被宿主消费，所以「重新连接」可直接重试同一条串。
+      return '已连上 PC，但在等待配对批准时超时：请让 PC 上的人点「允许」，然后点「重新连接」重试（同一条连接串仍然有效）。';
     }
     if (error is TimeoutException) {
       return '连接超时：请确认手机能访问该地址（同一局域网，或公网地址 / 端口映射正确），且 PC 上的远程桥正在运行。';

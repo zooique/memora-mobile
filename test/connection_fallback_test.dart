@@ -163,6 +163,76 @@ void main() {
       expect(controller.status, BridgeConnectionStatus.failed);
       expect(controller.error, contains('等待配对批准'));
     });
+
+    test('首配批准超时后「重新连接」用同一口令重试（不走无口令死路）', () async {
+      // 首配失败后档案已落盘但不含口令：若重连走无口令 hello，宿主只能回 bad_passcode。
+      // 口令在宿主登记成功前不会被消费，所以「重新连接」应当带同一条串里的口令。
+      final List<String?> passcodes = <String?>[];
+      final _FakeBridge timedOut = _FakeBridge(
+        failWith: HandshakeTimeoutException('批准超时'),
+      );
+      final _FakeBridge ok = _FakeBridge();
+      int calls = 0;
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              passcodes.add(passcode);
+              final _FakeBridge bridge = calls == 0 ? timedOut : ok;
+              calls += 1;
+              return bridge;
+            },
+      );
+
+      await controller.importLinkAndConnect(_pairingLinkWithBackup());
+      expect(controller.status, BridgeConnectionStatus.failed);
+
+      await controller.reconnect();
+      expect(controller.status, BridgeConnectionStatus.connected);
+      expect(passcodes, <String?>['123456', '123456']);
+      // 重试仍走首次配对的批准时限（不是 4 秒连接时限）
+      expect(ok.lastHelloTimeout, remoteApprovalPhaseTimeout);
+
+      // 配对成功后口令已无用：再重连不再携带
+      await controller.reconnect();
+      expect(passcodes.last, isNull);
+    });
+
+    test('宿主明确拒绝口令（bad_passcode）→ 清掉待用口令，重连不再携带', () async {
+      final List<String?> passcodes = <String?>[];
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              passcodes.add(passcode);
+              return _FakeBridge(
+                failWith: const BridgeErrorException(
+                  phase: 'handshake',
+                  code: 'bad_passcode',
+                  message: null,
+                ),
+              );
+            },
+      );
+
+      await controller.importLinkAndConnect(_pairingLinkWithBackup());
+      expect(controller.status, BridgeConnectionStatus.failed);
+      expect(controller.error, contains('配对码无效或已过期'));
+
+      // 已被拒绝的口令重试没有意义：清掉后重连按「需重新导入」处理
+      await controller.reconnect();
+      expect(passcodes, <String?>['123456', null]);
+    });
   });
 
   group('运行期连接事实', () {
