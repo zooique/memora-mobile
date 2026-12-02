@@ -313,12 +313,20 @@ final class _MemoryStore implements PairingProfileStore {
   PairingProfile? saved;
 
   @override
-  Future<PairingProfile?> load() async => saved;
+  Future<PairingProfileSet> loadSet() async {
+    final PairingProfile? current = saved;
+    if (current == null) return PairingProfileSet.empty;
+    return PairingProfileSet(
+      profiles: <PairingProfile>[current],
+      activeFp: current.phoneFp,
+    );
+  }
 
   @override
   Future<PairingProfile> saveFromLink(
     PairingLink link, {
     required String deviceName,
+    String label = '',
   }) {
     throw UnimplementedError('回退测试不走导入路径');
   }
@@ -327,6 +335,14 @@ final class _MemoryStore implements PairingProfileStore {
   Future<void> save(PairingProfile profile) async {
     saved = profile;
   }
+
+  @override
+  Future<void> remove(String phoneFp) async {
+    if (saved?.phoneFp == phoneFp) saved = null;
+  }
+
+  @override
+  Future<void> setActive(String phoneFp) async {}
 
   @override
   Future<void> clear() async {

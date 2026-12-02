@@ -27,10 +27,13 @@ class SettingsPage extends StatefulWidget {
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
-/// [SettingsPage] 的状态：连接串输入 + 自检结果。
+/// [SettingsPage] 的状态：连接串输入 + 档案列表 + 自检结果。
 class _SettingsPageState extends State<SettingsPage> {
   /// 配对连接串输入框（粘贴一次即导入）。
   final TextEditingController _linkController = TextEditingController();
+
+  /// 备注名输入框（可选；导入时随档案落盘，纯本地展示）。
+  final TextEditingController _labelController = TextEditingController();
 
   /// 自检结果文案；null 表示还没点过。
   String? _selfTestResult;
@@ -48,6 +51,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void dispose() {
     widget.controller.removeListener(_onConnectionChanged);
     _linkController.dispose();
+    _labelController.dispose();
     super.dispose();
   }
 
@@ -58,7 +62,56 @@ class _SettingsPageState extends State<SettingsPage> {
 
   /// 导入连接串并连接（失败原因由控制器写进 error，不在这里猜）。
   Future<void> _importLink() async {
-    await widget.controller.importLinkAndConnect(_linkController.text.trim());
+    final String label = _labelController.text.trim();
+    await widget.controller.importLinkAndConnect(
+      _linkController.text.trim(),
+      label: label,
+    );
+    // 备注名是一次性输入：导入后清空，避免下一台 PC 误用上一台的名字
+    if (label.isNotEmpty) _labelController.clear();
+  }
+
+  /// 档案展示名：有备注用备注，没有回落 endpoint（不编序号，不空着）。
+  String _displayName(PairingProfile profile) =>
+      profile.label.isNotEmpty ? profile.label : profile.endpoint;
+
+  /// 重命名档案（弹小窗改 [PairingProfile.label]；取消 = 不改）。
+  Future<void> _renameProfile(PairingProfile profile) async {
+    final TextEditingController input = TextEditingController(
+      text: profile.label,
+    );
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('重命名'),
+        content: TextField(
+          controller: input,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '备注名',
+            hintText: '如：家里 PC',
+            border: OutlineInputBorder(),
+          ),
+          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(input.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    input.dispose();
+    if (result == null) return;
+    await widget.controller.renameProfile(
+      profile.phoneFp,
+      result.trim(),
+    );
   }
 
   /// 实跑一次契约解析，把结果写回页面。
@@ -147,6 +200,15 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  TextField(
+                    controller: _labelController,
+                    decoration: const InputDecoration(
+                      labelText: '备注名（可选）',
+                      hintText: '如：家里 PC —— 便于在列表里识别切换',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -172,7 +234,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 12),
                   Text(
                     '状态：${_statusLabel(controller.status)}'
-                    '${controller.profile == null ? '' : ' · ${controller.profile!.endpoint}'}',
+                    '${controller.profile == null ? '' : ' · ${_displayName(controller.profile!)}'}',
                     style: Theme.of(context).textTheme.bodyMedium,
                   ),
                   if (controller.error != null) ...<Widget>[
@@ -193,6 +255,76 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
+          // 已保存的 PC 清单：点按切换、菜单里重命名 / 删除（多档案的管理面）。
+          if (controller.profiles.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '已保存的 PC',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '点按切换连接；每份档案是一台 PC 的独立身份（PC 侧设备表各占一行）。',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: colors.outline),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final PairingProfile item in controller.profiles)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          item.phoneFp == controller.profile?.phoneFp
+                              ? Icons.check_circle
+                              : Icons.computer_outlined,
+                          color: item.phoneFp == controller.profile?.phoneFp
+                              ? colors.primary
+                              : colors.outline,
+                        ),
+                        title: Text(_displayName(item)),
+                        subtitle: Text(
+                          '${item.endpoint} · ${item.phoneFp.substring(0, 8)}…',
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall
+                              ?.copyWith(color: colors.outline),
+                        ),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (String action) async {
+                            if (action == 'rename') {
+                              await _renameProfile(item);
+                            } else if (action == 'delete') {
+                              await controller.removeProfile(item.phoneFp);
+                            }
+                          },
+                          itemBuilder: (BuildContext menuContext) =>
+                              <PopupMenuEntry<String>>[
+                                const PopupMenuItem<String>(
+                                  value: 'rename',
+                                  child: Text('重命名'),
+                                ),
+                                const PopupMenuItem<String>(
+                                  value: 'delete',
+                                  child: Text('删除'),
+                                ),
+                              ],
+                        ),
+                        onTap: busy
+                            ? null
+                            : () => controller.switchProfile(item.phoneFp),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
           if (controller.profile != null) ...<Widget>[
             const SizedBox(height: 12),
             Card(
@@ -201,8 +333,9 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text('本机配对档案', style: Theme.of(context).textTheme.titleMedium),
+                    Text('当前档案', style: Theme.of(context).textTheme.titleMedium),
                     const SizedBox(height: 8),
+                    Text('名称：${_displayName(controller.profile!)}'),
                     Text('地址：${controller.profile!.endpoint}'),
                     Text('设备名：${controller.profile!.deviceName}'),
                     Text(
@@ -218,11 +351,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       alignment: Alignment.centerLeft,
                       child: TextButton(
                         onPressed: busy ? null : () => controller.forgetProfile(),
-                        child: const Text('忘记本机配对'),
+                        child: const Text('删除此档案'),
                       ),
                     ),
                     Text(
-                      '「忘记」只删手机本地档案；要让 PC 彻底拒绝这台设备，请在 PC 设置页撤销。',
+                      '「删除」只删手机本地档案；要让 PC 彻底拒绝这台设备，请在 PC 设置页撤销。',
                       style: Theme.of(context)
                           .textTheme
                           .bodySmall

@@ -276,8 +276,15 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 当前状态。
   BridgeConnectionStatus status = BridgeConnectionStatus.idle;
 
-  /// 当前档案（未导入 = null）。
+  /// 当前档案（未导入 = null）；恒等于激活档案（多档案里的「正在用哪一份」）。
   PairingProfile? profile;
+
+  /// 全部已保存档案（导入顺序；与 [profile] 同批刷新，UI 列表直接读它）。
+  ///
+  /// 为什么与 `profile` 分开：`profile` 是连接状态机的输入（单数，一次连一台），
+  /// `profiles` 是管理面的清单（复数，切换 / 命名 / 删除的对象）；合成一个可空列表
+  /// 会让「当前没连但有档案可切」这一正常状态没有表达。
+  List<PairingProfile> profiles = const <PairingProfile>[];
 
   /// 首次配对尚未完成时保留的一次性口令（**只存内存，绝不落盘**）。
   ///
@@ -418,15 +425,16 @@ final class BridgeConnectionController extends ChangeNotifier
     return client;
   }
 
-  /// App 启动时恢复档案。
+  /// App 启动时恢复档案（列表 + 激活项）。
   ///
   /// @param autoConnect 是否在恢复档案后自动重连（真机入口传 true；测试 / 未授权场景传 false）
   Future<void> loadSaved({bool autoConnect = false}) async {
     final PairingProfileStore? profileStore = store;
     if (profileStore == null) return;
-    final PairingProfile? saved = await profileStore.load();
-    if (saved == null) return;
-    profile = saved;
+    final PairingProfileSet set = await profileStore.loadSet();
+    profiles = set.profiles;
+    profile = set.active;
+    if (profile == null) return;
     _notify();
     if (autoConnect) await reconnect();
   }
@@ -436,8 +444,12 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 失败不抛出：把原因放进 [error] 并置 [BridgeConnectionStatus.failed]，
   /// 页面据此显示，而不是让按钮「点了没反应」。
   ///
+  /// 同一身份（同指纹）重复导入 = 刷新该条材料并切为激活；
+  /// 不同身份 = 追加为新档案（多 PC 场景的入口）。
+  ///
   /// @param raw 用户粘贴的 `memora-pair://v2?...`
-  Future<void> importLinkAndConnect(String raw) async {
+  /// @param label 自定义备注名（可空；空 = 不命名，UI 回落 endpoint 展示）
+  Future<void> importLinkAndConnect(String raw, {String label = ''}) async {
     error = null;
     notice = null;
     if (raw.trim().isEmpty) {
@@ -477,17 +489,23 @@ final class BridgeConnectionController extends ChangeNotifier
         clientCertPem: link.clientCertPem,
         clientKeyPem: link.clientKeyPem,
         pairedAt: DateTime.now().millisecondsSinceEpoch,
+        label: label,
       );
+      // 内存场景只有一份档案：列表与当前档案同步为它（UI 列表不空转）
+      profiles = <PairingProfile>[profile!];
       await _connectSaved(passcode: link.passcode);
       notice = '本次连接不会保存（没有可用的私有目录），关闭 App 后需重新导入连接串。';
       _notify();
       return;
     }
     try {
-      profile = await profileStore.saveFromLink(
+      await profileStore.saveFromLink(
         link,
         deviceName: _defaultDeviceName(),
+        label: label,
       );
+      // 落盘后的唯一读口：列表与激活项来自同一次读盘（不在这儿手工拼两份状态）
+      await _refreshProfilesFromStore();
     } on FileSystemException catch (saveError) {
       // 写盘失败不该让按钮「静默没反应」：退回内存档案先连，再如实告知不会保存
       profile = PairingProfile(
@@ -499,13 +517,24 @@ final class BridgeConnectionController extends ChangeNotifier
         clientCertPem: link.clientCertPem,
         clientKeyPem: link.clientKeyPem,
         pairedAt: DateTime.now().millisecondsSinceEpoch,
+        label: label,
       );
+      profiles = <PairingProfile>[profile!];
       await _connectSaved(passcode: link.passcode);
       notice = '配对档案写入失败（$saveError），本次连接关闭后需重新导入。';
       _notify();
       return;
     }
     await _connectSaved(passcode: link.passcode);
+  }
+
+  /// 从存储刷新档案列表与当前档案（唯一读口，避免各处各拼各的状态）。
+  Future<void> _refreshProfilesFromStore() async {
+    final PairingProfileStore? profileStore = store;
+    if (profileStore == null) return;
+    final PairingProfileSet set = await profileStore.loadSet();
+    profiles = set.profiles;
+    profile = set.active;
   }
 
   /// 用已保存的档案重连（之后每次启动 / 断线重连都走这里）。
@@ -861,20 +890,128 @@ final class BridgeConnectionController extends ChangeNotifier
     _notify();
   }
 
-  /// 清除本地档案（PC 端仍需在设置页撤销设备，AB 两侧各管各的）。
-  Future<void> forgetProfile() async {
+  /// 切换到另一份档案并立即重连（多 PC 场景的主入口）。
+  ///
+  /// 边界：
+  ///   - 未完成配对的口令随切换丢弃——口令只存内存且属于导入时那一条串，
+  ///     与「进程重启即丢失」同一边界，不为切换引入第二份口令槽；
+  ///   - 会话态整体清空：另一台 PC 的会话 / 助手指针与目标连接无关，
+  ///     留着会短暂渲染成「上一台 PC 的会话」。
+  ///
+  /// @param phoneFp 目标档案指纹（[profiles] 中的条目）
+  Future<void> switchProfile(String phoneFp) async {
+    if (status == BridgeConnectionStatus.connecting) return;
+    if (profile?.phoneFp == phoneFp) {
+      // 已是当前档案：切换退化为重连（点了当前项不该静默无反应）
+      await reconnect();
+      return;
+    }
+    PairingProfile? target;
+    for (final PairingProfile item in profiles) {
+      if (item.phoneFp == phoneFp) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null) {
+      status = BridgeConnectionStatus.failed;
+      error = '要切换的档案不存在（可能已被删除）。';
+      _notify();
+      return;
+    }
     await _closeClient();
-    await store?.clear();
-    profile = null;
-    // 忘了档案也必须忘掉未完成配对的口令：否则下次「重新连接」会拿旧口令去骚扰 PC
+    _clearSessionState();
+    profile = target;
+    await store?.setActive(phoneFp);
+    _notify();
+    await reconnect();
+  }
+
+  /// 删除一份档案（本地身份材料；PC 端设备表条目仍需在 PC 设置页撤销）。
+  ///
+  /// 删除的是当前档案：断开连接并清会话态，激活由存储层落到首条剩余档案；
+  /// 删除后**不自动重连**——静默把失败错误突然上屏比显示「未连接」更难懂。
+  ///
+  /// @param phoneFp 目标档案指纹
+  Future<void> removeProfile(String phoneFp) async {
+    final bool wasActive = profile?.phoneFp == phoneFp;
+    final PairingProfileStore? profileStore = store;
+    if (profileStore == null) {
+      // 无持久化：内存里只有导入时那一份，删它 = 清空
+      if (wasActive) {
+        await _closeClient();
+        _clearSessionState();
+        profile = null;
+        profiles = const <PairingProfile>[];
+        _notify();
+      }
+      return;
+    }
+    await profileStore.remove(phoneFp);
+    await _refreshProfilesFromStore();
+    if (wasActive) {
+      await _closeClient();
+      _clearSessionState();
+      // profile 已由刷新落到首条剩余（或 null）；清理段置 idle，状态如实显示「未连接」
+    }
+    _notify();
+  }
+
+  /// 删除当前激活档案（设置页「删除此档案」入口；多档案语义下的单条删除）。
+  Future<void> forgetProfile() async {
+    final PairingProfile? current = profile;
+    if (current == null) return;
+    await removeProfile(current.phoneFp);
+  }
+
+  /// 给档案改备注名（纯本地展示字段，不进任何帧）。
+  ///
+  /// @param phoneFp 目标档案指纹
+  /// @param label 新名字（空串 = 取消命名，UI 回落 endpoint 展示）
+  Future<void> renameProfile(String phoneFp, String label) async {
+    final PairingProfileStore? profileStore = store;
+    if (profileStore == null) {
+      // 内存场景只有一份档案：改内存里的那份即可
+      final PairingProfile? current = profile;
+      if (current != null && current.phoneFp == phoneFp) {
+        profile = current.withLabel(label);
+        profiles = <PairingProfile>[profile!];
+        _notify();
+      }
+      return;
+    }
+    PairingProfile? target;
+    for (final PairingProfile item in profiles) {
+      if (item.phoneFp == phoneFp) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null) return; // 已被并发删除：无事可做
+    await profileStore.save(target.withLabel(label));
+    await _refreshProfilesFromStore();
+    _notify();
+  }
+
+  /// 断开后清空会话级状态（切换 / 删除当前档案共用；不碰档案本身与档案列表）。
+  ///
+  /// 清理面 = 旧 forgetProfile 的范围 + 派发清单与在途请求 rid：
+  /// 这些字段都属于「上一条连接」，切换后留着会渲染成另一台 PC 的残留
+  /// （派活卡清单、误匹配的停止回执）。`_caps` 不清——下次连接成功时随
+  /// `hello_ok.caps` 全量覆盖，清它反而制造「能力窗口期」假象。
+  void _clearSessionState() {
     _pendingPairingPasscode = null;
     sessions = const <SessionSummary>[];
     archivedIds = const <String>{};
+    dispatchedSessions = const <DispatchedSession>[];
+    runningSessionIds = const <String>{};
     assistantSid = null;
+    activeView = null;
+    _pendingStopRid = null;
+    _pendingInterjectRid = null;
     status = BridgeConnectionStatus.idle;
     error = null;
     notice = null;
-    _notify();
   }
 
   @override
