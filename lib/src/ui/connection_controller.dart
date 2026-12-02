@@ -219,6 +219,7 @@ final class BridgeConnectionController extends ChangeNotifier
     this.endpointAttemptTimeout = _defaultEndpointAttemptTimeout,
     @visibleForTesting this.endpointTotalBudget = _defaultEndpointTotalBudget,
     @visibleForTesting this.autoRetryDelay = const Duration(seconds: 2),
+    @visibleForTesting this.answerAckTimeout = const Duration(seconds: 6),
   }) : _sessionFactory = sessionFactory ?? _buildBridgeClient;
 
   /// 档案存储（持久化真源）。
@@ -254,6 +255,13 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 没有这一拍重试，用户只能手动点「重新连接」。
   @visibleForTesting
   final Duration autoRetryDelay;
+
+  /// 提交回答后等待宿主任何下行帧的时限（超时即提示「PC 未响应」）。
+  ///
+  /// 宿主对 `answer` 不回轻量 ack，只推快照 / 回 err；链路半开或宿主未受理时
+  /// 手机端会永远停在旧提问卡上。这条超时把「静默卡住」变成可见提示。
+  @visibleForTesting
+  final Duration answerAckTimeout;
 
   /// 单端点尝试时限的默认值（生产口径；真源见 `transport/remote_timeouts.dart`）。
   static const Duration _defaultEndpointAttemptTimeout =
@@ -297,6 +305,9 @@ final class BridgeConnectionController extends ChangeNotifier
 
   /// 启动自动重连的一次性重试定时器（null = 无待触发重试；dispose 时必须取消）。
   Timer? _autoRetryTimer;
+
+  /// 提交回答后的「等待宿主响应」定时器（任何下行帧即取消；超时则提示未响应）。
+  Timer? _answerAckTimer;
 
   /// 全部已保存档案（导入顺序；与 [profile] 同批刷新，UI 列表直接读它）。
   ///
@@ -779,8 +790,23 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<bool> answerQuestion(List<String> answers) async {
     final SessionView? view = activeView;
     final RemoteBridge? client = _client;
-    if (view == null || client == null) return false;
-    if (view.questions.isEmpty) return false;
+    if (view == null) {
+      // 页面已关：没有 view 可挂错误，退回全局提示，不静默
+      notice = '会话已关闭，请重新打开会话后再提交回答。';
+      _notify();
+      return false;
+    }
+    if (client == null) {
+      // 断线但视图被保留（keepView）：必须显式失败，否则用户只看到「点了没反应」
+      view.error = '连接已断开，正在自动重连；请稍后再提交回答。';
+      _notify();
+      return false;
+    }
+    if (view.questions.isEmpty) {
+      view.error = '这条提问已失效（PC 端状态已变化），请下拉刷新后再试。';
+      _notify();
+      return false;
+    }
     // 位次契约闸：数量必须与待答提问一致（缺项用空串占位，不得少传）
     if (answers.length != view.questions.length) {
       view.error = '作答数量与提问数不一致，已拒绝发送';
@@ -795,7 +821,18 @@ final class BridgeConnectionController extends ChangeNotifier
       );
       view.error = null;
       client.sendRaw(frame.toWireJson());
-      // 不乐观清空 questions：等宿主下一帧（相位离开 waiting）确认，避免「已答」假象
+      // 不乐观清空 questions：等宿主下一帧（相位离开 waiting）确认，避免「已答」假象。
+      // 宿主对 answer 不回 ack，只有快照 / err；若两者都没来（半开 / 未受理），
+      // 必须把「静默卡住」变成可见提示，否则用户只看到「点了没反应」。
+      _answerAckTimer?.cancel();
+      final SessionView sentView = view;
+      _answerAckTimer = Timer(answerAckTimeout, () {
+        _answerAckTimer = null;
+        if (_disposed || !identical(activeView, sentView)) return;
+        if (sentView.error != null) return;
+        sentView.error = 'PC 未响应（可能连接已断开）。请下拉刷新或重新连接后再提交。';
+        _notify();
+      });
       return true;
     } on Object catch (answerError) {
       view.error = describeError(answerError);
@@ -1065,6 +1102,8 @@ final class BridgeConnectionController extends ChangeNotifier
     _disposed = true;
     _autoRetryTimer?.cancel();
     _autoRetryTimer = null;
+    _answerAckTimer?.cancel();
+    _answerAckTimer = null;
     _namingProbe.dispose();
     unawaited(_closeClient());
     super.dispose();
@@ -1341,6 +1380,9 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 为什么要分两层：待审批角标属于主页（可能没有任何会话被打开），若和详情页逻辑
   /// 挤在同一个 `activeView == null` 早退里，主页的角标永远不会亮。
   void _onFrame(WireFrame frame) {
+    // 任何下行帧都说明链路活着且宿主在回应：撤销「等待回答确认」的超时提示
+    _answerAckTimer?.cancel();
+    _answerAckTimer = null;
     // ── 跨会话：待审批数（主页角标的唯一更新点）──
     switch (frame) {
       case SessionListOkFrame list:

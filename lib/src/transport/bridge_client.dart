@@ -259,6 +259,10 @@ final class BridgeClient implements RemoteBridge {
       throw StateError('BridgeClient 在连接过程中被关闭');
     }
     _socket = socket;
+    // 半开检测：移动网络 / 切后台后 TCP 可能已死，但本地 WebSocket 无感知——
+    // UI 仍显示「已连接」，上行帧（如 answer）被静默丢弃，用户只看到「点了没反应」。
+    // pingInterval 让底层在收不到 pong 时主动关闭，经 onDone/onError 落到连接失败分支。
+    socket.pingInterval = const Duration(seconds: 20);
     _subscription = socket.listen(
       _onRaw,
       onError: (Object error, StackTrace stackTrace) => _fail(error),

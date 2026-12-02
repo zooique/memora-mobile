@@ -198,6 +198,17 @@ void main() {
       // 首配失败后口令保留（重连要用同一条串重试），UI 应继续提示「在 PC 点允许」
       expect(failController.awaitingFirstPairing, isTrue);
     });
+
+    test('未连接时提交回答不静默：写全局提示', () async {
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: store,
+      );
+      addTearDown(controller.dispose);
+      await controller.loadSaved();
+      final bool ok = await controller.answerQuestion(<String>['x']);
+      expect(ok, isFalse);
+      expect(controller.notice, isNotNull);
+    });
   });
 }
 
