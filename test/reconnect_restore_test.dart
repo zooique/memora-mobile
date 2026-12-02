@@ -67,6 +67,37 @@ void main() {
     expect(controller.activeView?.error, isNull); // 快照覆盖后无错误残留
   });
 
+  test('断线后用户点了别的会话 → 重连不得把旧会话覆盖回来', () async {
+    final List<_StubBridge> bridges = <_StubBridge>[];
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+      sessionFactory:
+          ({
+            required String host,
+            required int port,
+            required PairingProfile profile,
+            required String? passcode,
+          }) {
+            final _StubBridge bridge = _StubBridge();
+            bridges.add(bridge);
+            return bridge;
+          },
+    );
+
+    await controller.importLinkAndConnect(buildLink());
+    await controller.openSession('s1');
+    await bridges.single.failLink(); // 断线瞬间记下 s1
+
+    // 断线状态下用户显式点了 s2：恢复标记必须被这次显式操作覆盖
+    await controller.openSession('s2');
+    expect(controller.activeView?.sid, 's2');
+
+    await controller.reconnect();
+    await Future<void>.delayed(Duration.zero);
+    // 重连成功不许把 s1 自动拉回来——用户的选择优先于断线快照
+    expect(controller.activeView?.sid, 's2');
+  });
+
   test('重连时详情页没开 → 不自动订阅（不制造无人消费的快照）', () async {
     final List<_StubBridge> bridges = <_StubBridge>[];
     final BridgeConnectionController controller = BridgeConnectionController(

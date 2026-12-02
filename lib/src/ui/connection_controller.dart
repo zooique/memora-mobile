@@ -690,6 +690,9 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 失败不抛出：错误写进 [SessionView.error]，详情页照常渲染（空态 + 原因），
   /// 不让「进会话」变成点了没反应。
   Future<void> openSession(String sid) async {
+    // 用户显式打开任何会话 = 覆盖断线恢复意图：不清的话，断线时记下的旧会话
+    // 会在重连成功后反过来覆盖用户刚点开的这一个（恢复标记的清除点之一）。
+    _resumeSid = null;
     // 换会话后旧的停止 / 插话请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
     _pendingStopRid = null;
     _pendingInterjectRid = null;
@@ -1050,7 +1053,8 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<void> _connectSaved({required String? passcode}) async {
     final PairingProfile? saved = profile;
     if (saved == null) return;
-    await _closeClient();
+    // 重连前把上一条连接关干净——只关连接不碰视图：断线后用户可能已点开新会话
+    await _closeClient(keepView: true);
     // 首次配对（带口令）要等 PC 人工批准：总预算必须把批准窗口包进去
     final bool pairing = passcode != null;
     final Duration totalBudget = pairing ? remotePairingTotalBudget : endpointTotalBudget;
@@ -1260,16 +1264,19 @@ final class BridgeConnectionController extends ChangeNotifier
   }
 
   /// 关闭现有连接（幂等；失败不打断新连接流程）。
-  Future<void> _closeClient() async {
+  Future<void> _closeClient({bool keepView = false}) async {
     // 连接没了，在途的标题探查也失效：静默撤销，不用过期列表覆盖新连接的事实
     _namingProbe.cancelAll();
     // 停止 / 插话请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    // 关闭启动时的那份视图：下面有 await，恢复后若用户已点开新会话
+    // （activeView 换了对象），迟到的清空不许把新视图一起抹掉。
+    final SessionView? viewAtClose = activeView;
     await _frameSub?.cancel();
     _frameSub = null;
     // 连接没了，打开的会话视图也不再有数据来源：清掉，避免界面停留在旧内容上
-    activeView = null;
+    if (!keepView && identical(activeView, viewAtClose)) activeView = null;
     // 派发清单 / 在跑集合同属这条连接的列表快照：断开即失效，不让小圆点在断线后继续转
     dispatchedSessions = const <DispatchedSession>[];
     runningSessionIds = const <String>{};
