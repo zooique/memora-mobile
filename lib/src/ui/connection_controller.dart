@@ -1128,17 +1128,18 @@ final class BridgeConnectionController extends ChangeNotifier
         if (orderChanged) profile = promoted;
         _notify();
         if (orderChanged) await _persistProfile(promoted);
-        // 断线恢复：凭断线瞬间记下的会话重新订阅拉快照。订阅是连接级的
-        // （宿主 conn.subs 随连接销毁），重连后不重拉，用户回到的详情页会
-        // 停在空态。只恢复一次：失败由详情页 error 承接，不无限重试。
+        // 断线恢复：订阅是连接级的（宿主 conn.subs 随连接销毁），重连后不重订阅，
+        // 用户所在的详情页就会停在空态 / 断线时的错误态。目标取二者之一：
+        //   - 断线时视图已被清（_closeClient 不 keepView）→ 凭 _resumeSid 回到原会话；
+        //   - 视图还在（断线期间用户手动点开的新会话）→ 直接按 activeView 补订阅。
+        // 两者不会同时有值：openSession 开头必清 _resumeSid，用户点开会话时视图必换新。
+        // 只恢复一次：失败由详情页 error 承接，不无限重试。
         // 水位 resume 的增量恢复暂不接：宿主 sub 无条件推全量快照
         // （remoteBridge.ts subs.add + pushSnapshot 同批），现在接通只会走
         // reset_required 或重复回放，等宿主具备 delta-only 恢复能力再接（台账观察项）。
-        final String? resumeSid = _resumeSid;
-        if (resumeSid != null) {
-          _resumeSid = null;
-          unawaited(openSession(resumeSid));
-        }
+        final String? resumeTarget = _resumeSid ?? activeView?.sid;
+        _resumeSid = null;
+        if (resumeTarget != null) unawaited(openSession(resumeTarget));
         return;
       } on Object catch (connectError) {
         await client.close();

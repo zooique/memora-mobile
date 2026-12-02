@@ -96,6 +96,9 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     // 重连成功不许把 s1 自动拉回来——用户的选择优先于断线快照
     expect(controller.activeView?.sid, 's2');
+    // 但订阅是连接级的：视图还在就必须补订阅，否则页面停在「还没连上 PC」错误态
+    expect(bridges.last.subscribeCalls, 1);
+    expect(controller.activeView?.error, isNull);
   });
 
   test('重连时详情页没开 → 不自动订阅（不制造无人消费的快照）', () async {
