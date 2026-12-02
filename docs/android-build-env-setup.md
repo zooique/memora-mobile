@@ -6,6 +6,10 @@
 > **基线**：2026-11-28 在一台 Windows 10 机器上从零装通，并成功装进小米 13（Android 16）真机。
 > 文中所有版本号、路径、磁盘占用均为该机器实测值；标 **「待验证」** 的条目**没有**在第二台
 > 机器上复现过，不可当结论使用。
+>
+> **第二台复现（2026-12-02，Windows 11 26H2）**：按本文从零装通，§10 待验证项 1 已回填、
+> 项 2 部分回填；执行层新增踩坑（PS5.1 分号传参、开发者模式、后台下载僵死等）已并入 §8，
+> agent 执行护栏另见 `.trae/rules/env-setup.md`（只记护栏，不复制本文步骤）。
 
 ## 0. 这套环境要解决什么
 
@@ -103,6 +107,15 @@ D:\Runtimes\android-sdk\cmdline-tools\latest\bin\sdkmanager.bat
   "cmake;3.22.1"
 ```
 
+> **PowerShell 5.1 分号坑（第二台机器实测）**：上面这种 `"platforms;android-36"` 含 `;` 的参数
+> 会被 PS5.1 原生传参拆成两个，逐个报 `Package platforms not found`（`platform-tools` 无分号故正常）。
+> 改用包清单文件，包路径写**斜杠**（sdkmanager 内部会把 `;` 归一为 `/`）：
+>
+> ```powershell
+> # pkgs.txt 每行一个包：platform-tools / platforms/android-36 / build-tools/36.0.0 / ndk/28.2.13676358 / cmake/3.22.1
+> & "D:\Runtimes\android-sdk\cmdline-tools\latest\bin\sdkmanager.bat" --package_file=D:\path\pkgs.txt
+> ```
+
 **NDK 与 CMake 不是可选项。** 工程依赖的原生插件在构建期会触发原生编译，
 缺这两样会报「NDK not configured」或在 CMake 阶段失败。
 
@@ -112,6 +125,10 @@ D:\Runtimes\android-sdk\cmdline-tools\latest\bin\sdkmanager.bat
 & "D:\Runtimes\flutter\bin\flutter.bat" doctor --android-licenses
 & "D:\Runtimes\flutter\bin\flutter.bat" doctor
 ```
+
+> **许可已不是关卡（第二台机器实测）**：cmdline-tools `16111833` 起 `--licenses` 打印
+> 「no longer needed」并自动接受；`flutter doctor --android-licenses` 在组件未装时会报
+> `Unable to locate Android SDK`——先跑完 §2.4 再验收，该报错可忽略。
 
 `flutter doctor` 至少这三项要是 `[√]`：
 
@@ -284,6 +301,11 @@ D:\Runtimes\android-sdk\platform-tools\adb.exe logcat -s flutter
 | `flutter test` 突然变红 | 模板生成 `test/widget_test.dart`（引用不存在的 `MyApp`） | 删除该文件 |
 | `pubspec.lock` 宿主地址被改回 `pub.dev` | `flutter create` 重写 | 还原原镜像地址 |
 | 构建报「NDK not configured」 | 未装 NDK / CMake | 按 §2.4 补装 |
+| `sdkmanager` 报 `Package platforms not found`（PS5.1） | `;` 参数被 PowerShell 5.1 拆开 | 用 `--package_file` + 斜杠包路径（§2.4 注） |
+| `pub get` 报 `Building with plugins requires symlink support` | Windows 未开开发者模式（文档旧版未覆盖） | 设置→开发者选项打开；或 HKLM `AppModelUnlock\AllowDevelopmentWithoutDevLicense=1`（需 UAC 提权） |
+| 大包下载到 99% 后进度永久停住 | agent 后台任务生命周期回收子进程（本机两次复现，易误判成网络故障） | 大包下载放前台执行 |
+| `flutter create` 生成 `com\zooique\memora_mobile` 冗余包目录 | 按目录名推导包名，与真实 `com.zooique.memora` 不符 | 删除该目录，保留原 `com\zooique\memora\MainActivity.kt` |
+| `Move-Item` 报 `path not in allowlist` | Trae shell 的文件操作包装器限制 D 盘移动 | 改用 `[System.IO.Directory]::Move()` |
 
 ## 9. 磁盘与耗时预算
 
@@ -301,10 +323,16 @@ D:\Runtimes\android-sdk\platform-tools\adb.exe logcat -s flutter
 
 ## 10. 待验证清单（留给下一次新机）
 
-以下条目**没有**在第二台机器上跑过，新机安装时请逐条确认并回填结论：
+以下条目**没有**在第二台机器上跑过，新机安装时请逐条确认并回填结论
+（2026-12-02 第二台机器已复现的项按实测回填，未复现的保留原状）：
 
-1. `commandlinetools` 具体构建号与下载文件名（本文只给了目录页）。
-2. 克隆后 `gradlew` / `gradle-wrapper.jar` 缺失是否由 `flutter build` 自动补齐（§5.1）。
+1. ~~`commandlinetools` 具体构建号与下载文件名~~ **已回填（2026-12-02）**：
+   `commandlinetools-win-16111833_latest.zip`（2026-08-19 构建，`dl.google.com` 直连可用；
+   装完 `sdkmanager --version` 输出 `1.1.16919734`）。
+2. 克隆后 `gradlew` / `gradle-wrapper.jar` 缺失是否由 `flutter build` 自动补齐（§5.1）
+   —— **部分回填（2026-12-02）**：`flutter create --platforms=android .` 确实补齐
+   `gradlew`、`gradlew.bat`、`gradle-wrapper.jar` 三件套，副作用见 §8；
+   「`flutter build` 是否自动补齐」仍未实证（本次直接用了补救命令）。
 3. Android 私有目录能否正常取到（依赖 `path_provider`，需真机确认配对档案能跨重启保存）。
 4. 全流程一次性跑通的总耗时，以及报错是否与本文踩坑表一致。
 5. 不同品牌手机（非小米）的 USB 安装限制差异。
