@@ -391,10 +391,13 @@ class _EmptySessions extends StatelessWidget {
         hint = '点右下角「＋」新建一个，或进「Memora 宝」让它帮你开一个。';
       case BridgeConnectionStatus.connecting:
         title = '正在连接 PC…';
-        hint = '首次配对需要在 PC 上点「允许」。';
+        // 首次配对（尚无档案）才提示去 PC 点允许；断线重连不重复配对方，别误导。
+        hint = controller.profile == null
+            ? '首次配对需要在 PC 上点「允许」。'
+            : '连接中断，正在自动重连…';
       case BridgeConnectionStatus.failed:
         title = '连不上 PC 上的 memora';
-        hint = controller.error ?? '到「设置」检查配对连接串。';
+        hint = controller.error ?? '到「设置」检查配对连接串；下拉可重试。';
       case BridgeConnectionStatus.idle:
         title = '还没有连上 PC 上的 memora';
         hint = '到「设置」粘贴 PC 生成的配对连接串；导入一次后会自动重连。';
