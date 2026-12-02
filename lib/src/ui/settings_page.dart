@@ -7,8 +7,11 @@
 /// 不写「契约层已就绪」这类静态文案（静态文案会与代码漂移，且没有测试会红）。
 library;
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/memora_mobile.dart';
+import 'package:memora_mobile/src/platform/power_optimize.dart';
 
 import 'connection_controller.dart';
 import 'intro_page.dart';
@@ -41,10 +44,14 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 自检是否通过；null 表示还没点过（用于决定结果文字颜色）。
   bool? _selfTestPassed;
 
+  /// 电池豁免状态（进页面查一次；请求 / 设置页回来后重查）。
+  BatteryExemptionStatus _exemption = BatteryExemptionStatus.unknown;
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onConnectionChanged);
+    unawaited(_refreshExemption());
   }
 
   @override
@@ -59,6 +66,19 @@ class _SettingsPageState extends State<SettingsPage> {
   void _onConnectionChanged() {
     if (mounted) setState(() {});
   }
+
+  /// 重查电池豁免状态（系统对话框 / 设置页返回后状态可能已变）。
+  Future<void> _refreshExemption() async {
+    final BatteryExemptionStatus next = await PowerOptimize.status();
+    if (mounted) setState(() => _exemption = next);
+  }
+
+  /// 豁免状态的展示文案（唯一落点；含 unknown 的手动检查引导）。
+  String get _exemptionLabel => switch (_exemption) {
+    BatteryExemptionStatus.exempt => '已开启',
+    BatteryExemptionStatus.notExempt => '未开启',
+    BatteryExemptionStatus.unknown => '无法查询（请在系统设置中手动允许后台运行）',
+  };
 
   /// 导入连接串并连接（失败原因由控制器写进 error，不在这里猜）。
   Future<void> _importLink() async {
@@ -366,6 +386,48 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ],
+          const SizedBox(height: 12),
+          // 后台保活：电池豁免状态 + 两个系统入口（文案真源在此一处）。
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text('后台保活', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 8),
+                  Text(
+                    '系统可能在后台限制连接；建议把 memora 加入电池优化白名单，'
+                    '切后台时才不会断连。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('电池豁免：$_exemptionLabel'),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      if (_exemption == BatteryExemptionStatus.notExempt)
+                        TextButton(
+                          onPressed: () async {
+                            await PowerOptimize.requestIgnore();
+                            // 系统对话框关掉后状态才落定：回来重查一次
+                            await _refreshExemption();
+                          },
+                          child: const Text('请求豁免'),
+                        ),
+                      TextButton(
+                        onPressed: () async {
+                          await PowerOptimize.openAppSettings();
+                          await _refreshExemption();
+                        },
+                        child: const Text('打开应用设置'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
           const SizedBox(height: 12),
           Card(
             child: Padding(

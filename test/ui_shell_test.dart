@@ -27,7 +27,16 @@ void main() {
     await tester.pumpAndSettle();
 
     // 点「运行自检」，应以真实解析结果上屏。
-    await tester.tap(find.text('运行自检'));
+    // 设置页加卡后按钮可能在 viewport 外：ListView 懒构建（屏外子项未 build），
+    // 先滚动到位再点，断言本身不变。
+    final Finder runSelfTest = find.text('运行自检');
+    for (int i = 0; i < 10 && runSelfTest.evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+      await tester.pumpAndSettle();
+    }
+    await tester.ensureVisible(runSelfTest);
+    await tester.pumpAndSettle();
+    await tester.tap(runSelfTest);
     await tester.pumpAndSettle();
 
     expect(find.textContaining('契约层 OK'), findsOneWidget);

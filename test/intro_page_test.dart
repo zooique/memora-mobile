@@ -22,6 +22,12 @@ Future<void> _openSettings(WidgetTester tester) async {
 /// 从设置页点「说明」卡片进入介绍页（卡片可能在首屏之下，先滚动到位）。
 Future<void> _openIntro(WidgetTester tester) async {
   final Finder entry = find.byKey(const ValueKey<String>('settings-about-entry'));
+  // 设置页加卡后说明卡在 viewport 外：ListView 懒构建（屏外子项还没 build，
+  // finder 匹配 0 个会让 ensureVisible 求 single 失败），先拖到位再定位。
+  for (int i = 0; i < 10 && entry.evaluate().isEmpty; i++) {
+    await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+    await tester.pumpAndSettle();
+  }
   await tester.ensureVisible(entry);
   await tester.pumpAndSettle();
   await tester.tap(entry);

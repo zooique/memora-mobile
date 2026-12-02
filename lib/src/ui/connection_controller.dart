@@ -279,6 +279,12 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 当前档案（未导入 = null）；恒等于激活档案（多档案里的「正在用哪一份」）。
   PairingProfile? profile;
 
+  /// 断线瞬间用户所在的会话 id（视图已随断线清掉，重连成功后凭它回到原处）。
+  ///
+  /// 生命周期：断线记录 → 重连成功消费（清）→ 用户显式离开（关详情页 /
+  /// 切换 / 删除档案）清除——显式离开后不许再自动拉起会话。
+  String? _resumeSid;
+
   /// 全部已保存档案（导入顺序；与 [profile] 同批刷新，UI 列表直接读它）。
   ///
   /// 为什么与 `profile` 分开：`profile` 是连接状态机的输入（单数，一次连一台），
@@ -720,6 +726,8 @@ final class BridgeConnectionController extends ChangeNotifier
   void closeSession(String sid) {
     if (activeView?.sid != sid) return;
     activeView = null;
+    // 用户显式离开详情页：断线后不再自动拉起该会话
+    _resumeSid = null;
     _notify();
   }
 
@@ -1001,6 +1009,7 @@ final class BridgeConnectionController extends ChangeNotifier
   /// `hello_ok.caps` 全量覆盖，清它反而制造「能力窗口期」假象。
   void _clearSessionState() {
     _pendingPairingPasscode = null;
+    _resumeSid = null;
     sessions = const <SessionSummary>[];
     archivedIds = const <String>{};
     dispatchedSessions = const <DispatchedSession>[];
@@ -1115,6 +1124,17 @@ final class BridgeConnectionController extends ChangeNotifier
         if (orderChanged) profile = promoted;
         _notify();
         if (orderChanged) await _persistProfile(promoted);
+        // 断线恢复：凭断线瞬间记下的会话重新订阅拉快照。订阅是连接级的
+        // （宿主 conn.subs 随连接销毁），重连后不重拉，用户回到的详情页会
+        // 停在空态。只恢复一次：失败由详情页 error 承接，不无限重试。
+        // 水位 resume 的增量恢复暂不接：宿主 sub 无条件推全量快照
+        // （remoteBridge.ts subs.add + pushSnapshot 同批），现在接通只会走
+        // reset_required 或重复回放，等宿主具备 delta-only 恢复能力再接（台账观察项）。
+        final String? resumeSid = _resumeSid;
+        if (resumeSid != null) {
+          _resumeSid = null;
+          unawaited(openSession(resumeSid));
+        }
         return;
       } on Object catch (connectError) {
         await client.close();
@@ -1146,6 +1166,11 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 只处理当前连接的错误：旧连接的迟到错误不能把新连接标成失败。
   void _onLinkError(RemoteBridge failedClient, Object error) {
     if (_disposed || !identical(_client, failedClient)) return;
+    // 断线瞬间记下用户所在的会话：_closeClient 会清视图（旧内容不该停留），
+    // 重连成功后凭此回到原处重新订阅——视图已清时保留旧记录（重连失败循环里
+    // 不许把上一次的位置覆盖成 null）。
+    final SessionView? openView = activeView;
+    if (openView != null) _resumeSid = openView.sid;
     status = BridgeConnectionStatus.failed;
     // 注意：参数名 error 会遮蔽同名字段，必须写 this.error（否则失败原因上不了屏）
     this.error = describeError(error);

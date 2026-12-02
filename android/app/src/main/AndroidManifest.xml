@@ -1,6 +1,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- 访问局域网内的 memora 宿主（mTLS over wss）；debug/profile 清单自带，release 必须显式声明 -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- 电池优化豁免引导（设置页「后台保活」）：不声明则 REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+         Intent 直接抛 SecurityException——远程控制 App 的连接常驻依赖用户把本应用加入白名单 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <application
         android:label="memora"
         android:name="${applicationName}"
