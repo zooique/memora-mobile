@@ -930,7 +930,15 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<bool> stopSession(String sid) async {
     final SessionView? view = activeView;
     final RemoteBridge? client = _client;
-    if (view == null || client == null || view.sid != sid) return false;
+    // view / sid 不匹配是防御分支（页面守卫已拦，UI 点不到）；client == null 是
+    // 重连窗口的可达路径——停止键无 connected 闸，必须写 error 而非静默，
+    // 否则与页面注释「失败原因已由控制器写进 error」相悖。
+    if (view == null || view.sid != sid) return false;
+    if (client == null) {
+      view.error = '连接已断开，正在自动重连；请稍后再点停止。';
+      _notify();
+      return false;
+    }
     try {
       final StopCommandFrame frame = buildStopCommandFrame(
         rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
@@ -953,7 +961,18 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<void> answerConfirm(String requestId, bool approved) async {
     final SessionView? view = activeView;
     final RemoteBridge? client = _client;
-    if (view == null || client == null) return;
+    if (view == null) {
+      // 卡片随 view 消失，正常点不到；真到这一步也不能静默（与 answerQuestion 同族）
+      notice = '会话已关闭，审批卡已失效。';
+      _notify();
+      return;
+    }
+    if (client == null) {
+      // 重连窗口（视图保留、连接未就绪）点批准：必须显式失败，否则「点了没反应」
+      view.error = '连接已断开，正在自动重连；请稍后再处理审批卡。';
+      _notify();
+      return;
+    }
     try {
       final ConfirmAnswerCommandFrame frame = buildConfirmAnswerFrame(
         rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
