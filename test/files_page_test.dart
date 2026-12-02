@@ -32,18 +32,30 @@ final class _FakeFilesApi implements FilesApi {
   }
 
   @override
-  Future<FsDirFrame> loadFsDir({required int root, required String path}) async {
+  Future<FsDirFrame> loadFsDir({
+    required int root,
+    required String path,
+  }) async {
     final List<FsEntry> entries = path.isEmpty
         ? <FsEntry>[
             const FsEntry(name: 'docs', isDir: true),
             const FsEntry(name: 'README.md', isDir: false),
           ]
         : <FsEntry>[const FsEntry(name: '样例.md', isDir: false)];
-    return FsDirFrame(rid: 'fake', root: root, path: path, entries: entries, truncated: false);
+    return FsDirFrame(
+      rid: 'fake',
+      root: root,
+      path: path,
+      entries: entries,
+      truncated: false,
+    );
   }
 
   @override
-  Future<FsFileFrame> loadFsFile({required int root, required String path}) async {
+  Future<FsFileFrame> loadFsFile({
+    required int root,
+    required String path,
+  }) async {
     return FsFileFrame(
       rid: 'fake',
       root: root,
@@ -58,7 +70,10 @@ final class _FakeFilesApi implements FilesApi {
   String describeError(Object error) => '读取失败：$error';
 
   @override
-  Future<Uint8List> loadAttachmentBytes({required String ref, String? mime}) async {
+  Future<Uint8List> loadAttachmentBytes({
+    required String ref,
+    String? mime,
+  }) async {
     // 文件页测试不涉及图片字节：返回空即视为不可用（页面不会调用到）
     throw UnimplementedError('文件页测试不涉及图片字节');
   }
@@ -92,7 +107,9 @@ void main() {
   });
 
   testWidgets('根列表失败：显示可读原因 + 重试按钮，不白屏', (WidgetTester tester) async {
-    await tester.pumpWidget(_wrap(FilesPage(api: _FakeFilesApi(failRoots: true))));
+    await tester.pumpWidget(
+      _wrap(FilesPage(api: _FakeFilesApi(failRoots: true))),
+    );
     await tester.pumpAndSettle();
     expect(find.textContaining('还没有连上 PC。'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);

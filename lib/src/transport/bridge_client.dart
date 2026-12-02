@@ -210,7 +210,10 @@ final class BridgeClient implements RemoteBridge {
   /// @throws BridgeErrorException 宿主以 `err` 拒绝握手
   /// @throws HandshakeTimeoutException hello 已发出但等待应答超时
   /// @throws TimeoutException 连接阶段超时
-  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
+  Future<HelloOkFrame> open({
+    Duration? connectTimeout,
+    Duration? helloTimeout,
+  }) async {
     if (_closed) throw StateError('BridgeClient 已关闭');
     if (_socket != null) throw StateError('BridgeClient 已连接');
     // 单端点总时限的计时起点（null = 旧调用方，不收紧任何阶段）
@@ -479,37 +482,39 @@ final class BridgeClient implements RemoteBridge {
       if (!completer.isCompleted) completer.completeError(error);
     }
 
-    subscription = _frames.stream.listen(
-      (WireFrame frame) {
-        if (completer.isCompleted) return;
-        if (frame is ErrFrame && frame.rid == rid) {
-          finishError(
-            BridgeErrorException(phase: 'request', code: frame.code, message: frame.msg),
-          );
-          return;
-        }
-        if (frame is! BlobDataFrame || frame.rid != rid || frame.ref != ref) return;
-        total ??= frame.total;
-        if (frame.total != total) return;
-        Uint8List bytes;
-        try {
-          bytes = frame.decodeChunk();
-        } on Object {
-          return; // 坏片跳过：等超时降级，不拿残缺字节冒充完整图
-        }
-        chunks[frame.seq] = bytes;
-        if (chunks.length != total) return;
-        // 收满：按 seq 顺序拼接（keys 已覆盖 [0,total)，但逐位取防未来改乱）
-        final BytesBuilder builder = BytesBuilder(copy: false);
-        for (int seq = 0; seq < total!; seq += 1) {
-          final Uint8List? part = chunks[seq];
-          if (part == null) return;
-          builder.add(part);
-        }
-        if (!completer.isCompleted) completer.complete(builder.takeBytes());
-      },
-      onError: (Object error) => finishError(error),
-    );
+    subscription = _frames.stream.listen((WireFrame frame) {
+      if (completer.isCompleted) return;
+      if (frame is ErrFrame && frame.rid == rid) {
+        finishError(
+          BridgeErrorException(
+            phase: 'request',
+            code: frame.code,
+            message: frame.msg,
+          ),
+        );
+        return;
+      }
+      if (frame is! BlobDataFrame || frame.rid != rid || frame.ref != ref)
+        return;
+      total ??= frame.total;
+      if (frame.total != total) return;
+      Uint8List bytes;
+      try {
+        bytes = frame.decodeChunk();
+      } on Object {
+        return; // 坏片跳过：等超时降级，不拿残缺字节冒充完整图
+      }
+      chunks[frame.seq] = bytes;
+      if (chunks.length != total) return;
+      // 收满：按 seq 顺序拼接（keys 已覆盖 [0,total)，但逐位取防未来改乱）
+      final BytesBuilder builder = BytesBuilder(copy: false);
+      for (int seq = 0; seq < total!; seq += 1) {
+        final Uint8List? part = chunks[seq];
+        if (part == null) return;
+        builder.add(part);
+      }
+      if (!completer.isCompleted) completer.complete(builder.takeBytes());
+    }, onError: (Object error) => finishError(error));
     timer = Timer(_blobTimeout, () {
       finishError(TimeoutException('等待图片字节超时（$_blobTimeout）'));
     });

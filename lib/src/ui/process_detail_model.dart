@@ -56,7 +56,8 @@ Map<String, Map<String, Object?>> toolResultsById(List<Object?> events) {
   final Map<String, Map<String, Object?>> index =
       <String, Map<String, Object?>>{};
   for (final Object? item in events) {
-    if (item is! Map<String, Object?> || item['type'] != 'tool_result') continue;
+    if (item is! Map<String, Object?> || item['type'] != 'tool_result')
+      continue;
     final Map<String, Object?> payload = _payloadOf(item);
     final String callId = _text(payload['toolCallId']);
     if (callId.isEmpty) continue;
@@ -372,14 +373,19 @@ List<PlanItemView> planItemViews(List<Object?> events) {
     // 快照之后开始的 boundary ⇒ 进行中（覆盖快照里已过时的待办态）
     for (int index = lastSnapshotIndex + 1; index < events.length; index++) {
       final Object? item = events[index];
-      if (item is! Map<String, Object?> || item['type'] != 'plan_item_boundary') {
+      if (item is! Map<String, Object?> ||
+          item['type'] != 'plan_item_boundary') {
         continue;
       }
       final String id = _text(_payloadOf(item)['planItemId']);
       if (id.isEmpty) continue;
       final int hit = out.indexWhere((PlanItemView view) => view.id == id);
       if (hit >= 0) {
-        out[hit] = PlanItemView(id: id, title: out[hit].title, status: 'active');
+        out[hit] = PlanItemView(
+          id: id,
+          title: out[hit].title,
+          status: 'active',
+        );
       }
     }
     return out;

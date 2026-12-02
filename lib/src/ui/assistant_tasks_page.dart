@@ -81,17 +81,17 @@ class _AssistantTasksPageState extends State<AssistantTasksPage> {
             padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
             child: Text(
               '宝派发的任务 ${tasks.length}',
-              style: textTheme.titleSmall?.copyWith(color: colors.onSurfaceVariant),
+              style: textTheme.titleSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
           ),
           if (tasks.isEmpty)
             const _EmptyTasks()
           else
             ...tasks.map(
-              (SessionSummary task) => SessionTile(
-                session: task,
-                onTap: () => _openTask(task),
-              ),
+              (SessionSummary task) =>
+                  SessionTile(session: task, onTap: () => _openTask(task)),
             ),
         ],
       ),
@@ -161,10 +161,7 @@ class _EmptyTasks extends StatelessWidget {
         children: <Widget>[
           Icon(Icons.task_alt, size: 48, color: colors.outline),
           const SizedBox(height: 12),
-          Text(
-            '宝还没有派发任务',
-            style: Theme.of(context).textTheme.titleMedium,
-          ),
+          Text('宝还没有派发任务', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 6),
           Text(
             '在「Memora 宝」对话里让它开一个工作会话，任务会出现在这里。',

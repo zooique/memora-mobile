@@ -222,10 +222,7 @@ final class PairingProfileSet {
   ///
   /// @param profiles 档案列表（导入顺序；调用方保证不可变）
   /// @param activeFp 激活档案的指纹；null = 无激活（空集的常态）
-  const PairingProfileSet({
-    required this.profiles,
-    this.activeFp,
-  });
+  const PairingProfileSet({required this.profiles, this.activeFp});
 
   /// 空集（没有档案的唯一形态）。
   static const PairingProfileSet empty = PairingProfileSet(

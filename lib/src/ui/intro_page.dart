@@ -20,7 +20,8 @@ import 'package:material_ui/material_ui.dart';
 const String _REPO_URL = 'https://github.com/zooique/memora-mobile';
 
 /// 安装包发布页（Releases 列表页；列表页永不为单个版本 404）。
-const String _RELEASES_URL = 'https://github.com/zooique/memora-mobile/releases';
+const String _RELEASES_URL =
+    'https://github.com/zooique/memora-mobile/releases';
 
 /// 最低宿主插件版本：0.14.0 及更早没有「远程控制」设置页，配对入口不存在的版本不能作最低要求。
 const String _MIN_PLUGIN_VERSION = '0.15.0';
@@ -188,12 +189,14 @@ class _AddressBlock extends StatelessWidget {
     try {
       await Clipboard.setData(ClipboardData(text: url));
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(copiedNotice)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(copiedNotice)));
     } on Object {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('复制失败，请长按地址手动复制')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('复制失败，请长按地址手动复制')));
     }
   }
 
@@ -206,7 +209,10 @@ class _AddressBlock extends StatelessWidget {
       children: <Widget>[
         Text(title, style: text.titleSmall),
         const SizedBox(height: 4),
-        Text(description, style: text.bodySmall?.copyWith(color: colors.outline)),
+        Text(
+          description,
+          style: text.bodySmall?.copyWith(color: colors.outline),
+        ),
         const SizedBox(height: 6),
         // 地址本体：可长按选择，作为复制按钮之外的兜底。
         SelectableText(

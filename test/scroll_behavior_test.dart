@@ -50,11 +50,11 @@ Widget _host(BridgeConnectionController controller, String sid) {
 }
 
 void main() {
-  testWidgets('快照落地后自动定位到底部（一次性），增量不把用户拽回',
-      (WidgetTester tester) async {
+  testWidgets('快照落地后自动定位到底部（一次性），增量不把用户拽回', (WidgetTester tester) async {
     const String sid = 's-1';
-    final BridgeConnectionController controller =
-        BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     await tester.pumpWidget(_host(controller, sid));
     await tester.pump();
 
@@ -67,12 +67,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350)); // 等 postFrame + 布局
 
-    final ScrollController listController = tester.widget<ListView>(
-      find.byKey(const ValueKey<String>('session-rounds-scroll')),
-    ).controller!;
+    final ScrollController listController = tester
+        .widget<ListView>(
+          find.byKey(const ValueKey<String>('session-rounds-scroll')),
+        )
+        .controller!;
     final ScrollPosition scrollable = listController.position;
-    expect(scrollable.pixels, greaterThan(0),
-        reason: '快照落地后应瞬移到底部，而不是停在顶部');
+    expect(scrollable.pixels, greaterThan(0), reason: '快照落地后应瞬移到底部，而不是停在顶部');
     expect(
       scrollable.pixels,
       closeTo(scrollable.maxScrollExtent, 1.0),
@@ -86,8 +87,7 @@ void main() {
     controller.notifyListeners();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    expect(scrollable.pixels, lessThan(200),
-        reason: '增量不得反复强制拉回底部，否则翻历史被拽走');
+    expect(scrollable.pixels, lessThan(200), reason: '增量不得反复强制拉回底部，否则翻历史被拽走');
   });
 
   test('快照只留尾部 60 轮（对齐 PC historyLoad），更早的不下发到渲染层', () {
@@ -102,15 +102,21 @@ void main() {
     expect(all.length, 65, reason: '纯函数不改入参');
 
     // 未超限整段返回（仍是拷贝，不与快照共享可变引用）
-    final List<Map<String, Object?>> short = recentRoundsWindow(all.sublist(0, 3));
-    expect(short.map((Map<String, Object?> r) => r['id']).toList(),
-        <String>['r-0', 'r-1', 'r-2']);
+    final List<Map<String, Object?>> short = recentRoundsWindow(
+      all.sublist(0, 3),
+    );
+    expect(short.map((Map<String, Object?> r) => r['id']).toList(), <String>[
+      'r-0',
+      'r-1',
+      'r-2',
+    ]);
   });
 
   testWidgets('一键到底：翻离底部才显形，点击后回底并消失', (WidgetTester tester) async {
     const String sid = 's-2';
-    final BridgeConnectionController controller =
-        BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     await tester.pumpWidget(_host(controller, sid));
     await tester.pump();
     _deliverSnapshot(
@@ -126,9 +132,11 @@ void main() {
     expect(fab, findsNothing);
 
     // 翻到顶部：按钮显形。
-    final ScrollController listController = tester.widget<ListView>(
-      find.byKey(const ValueKey<String>('session-rounds-scroll')),
-    ).controller!;
+    final ScrollController listController = tester
+        .widget<ListView>(
+          find.byKey(const ValueKey<String>('session-rounds-scroll')),
+        )
+        .controller!;
     final ScrollPosition scrollable = listController.position;
     scrollable.jumpTo(0);
     await tester.pump();

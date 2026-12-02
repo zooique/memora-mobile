@@ -15,11 +15,7 @@ import 'package:memora_mobile/src/ui/connection_controller.dart';
 import 'package:memora_mobile/src/ui/session_detail_page.dart';
 
 /// 造一条会话摘要（只填分区与展示所需字段）。
-SessionSummary _session(
-  String id, {
-  String? origin,
-  int? pendingConfirmCount,
-}) {
+SessionSummary _session(String id, {String? origin, int? pendingConfirmCount}) {
   return SessionSummary(
     sessionId: id,
     title: '任务 $id',

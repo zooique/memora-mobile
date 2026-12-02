@@ -56,7 +56,10 @@ void main() {
     /// 造控制器并记录每次建连的 (host, passcode)。
     ///
     /// @param failAll true = 所有连接失败（保留 pending 口令，测口令归属用）
-    ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+    ({
+      BridgeConnectionController controller,
+      List<({String host, String? passcode})> calls,
+    })
     makeController({bool failAll = false}) {
       final List<({String host, String? passcode})> calls =
           <({String host, String? passcode})>[];
@@ -79,7 +82,10 @@ void main() {
     }
 
     test('不同身份各存一条：后导入者为激活，列表可见两台 PC', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
 
@@ -98,7 +104,10 @@ void main() {
     });
 
     test('切换丢弃未完成配对的口令：不把 B 的口令带给 A 的宿主', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController(failAll: true);
       final BridgeConnectionController controller = made.controller;
 
@@ -122,7 +131,10 @@ void main() {
     });
 
     test('切换到已是当前档案 = 重连（点了当前项不静默）', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
       await controller.importLinkAndConnect(rawA);
@@ -136,7 +148,10 @@ void main() {
     });
 
     test('切换到不存在的档案：如实报错，不改当前连接', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
       await controller.importLinkAndConnect(rawA);
@@ -149,7 +164,10 @@ void main() {
     });
 
     test('删除当前档案：断开、激活落回首条、不自动重连', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
       await controller.importLinkAndConnect(rawA);
@@ -168,7 +186,10 @@ void main() {
     });
 
     test('forgetProfile = 删除当前档案（多档案语义下的单条删除）', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
       await controller.importLinkAndConnect(rawA);
@@ -182,7 +203,10 @@ void main() {
     });
 
     test('改备注名：只动 label，身份材料与激活原样', () async {
-      final ({BridgeConnectionController controller, List<({String host, String? passcode})> calls})
+      final ({
+        BridgeConnectionController controller,
+        List<({String host, String? passcode})> calls,
+      })
       made = makeController();
       final BridgeConnectionController controller = made.controller;
       await controller.importLinkAndConnect(rawA, label: '家里 PC');

@@ -35,10 +35,8 @@ const PairingProfile _profile = PairingProfile(
   serverCertDerBase64: 'AAA',
   phoneFp: 'AAAA',
   deviceName: '测试机',
-  clientCertPem:
-      '-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n',
-  clientKeyPem:
-      '-----BEGIN PRIVATE KEY-----\nAA\n-----END PRIVATE KEY-----\n',
+  clientCertPem: '-----BEGIN CERTIFICATE-----\nAA\n-----END CERTIFICATE-----\n',
+  clientKeyPem: '-----BEGIN PRIVATE KEY-----\nAA\n-----END PRIVATE KEY-----\n',
   pairedAt: 0,
 );
 
@@ -90,8 +88,10 @@ WireFrame _errFrame({
 void main() {
   group('stop 上行帧契约', () {
     test('cmd 封套 + sid 定址 + 无业务载荷（宿主 p 可省略）', () {
-      final String json = buildStopCommandFrame(rid: 'r-1', sid: 's-1')
-          .toWireJson();
+      final String json = buildStopCommandFrame(
+        rid: 'r-1',
+        sid: 's-1',
+      ).toWireJson();
       final Map<String, Object?> decoded =
           jsonDecode(json) as Map<String, Object?>;
       expect(decoded['t'], 'cmd');
@@ -130,8 +130,9 @@ void main() {
     };
 
     for (final MapEntry<String, bool> item in cases.entries) {
-      testWidgets('phase=${item.key} → 停止键${item.value ? '显示' : '隐藏'}',
-          (WidgetTester tester) async {
+      testWidgets('phase=${item.key} → 停止键${item.value ? '显示' : '隐藏'}', (
+        WidgetTester tester,
+      ) async {
         final BridgeConnectionController controller =
             BridgeConnectionController(store: null);
         await tester.pumpWidget(_host(controller, 's-1'));
@@ -159,11 +160,13 @@ void main() {
   });
 
   group('点击停止：三种宿主反应', () {
-    testWidgets('ok：静默不弹提示、不乐观改相位，相位帧到达后按钮消失',
-        (WidgetTester tester) async {
+    testWidgets('ok：静默不弹提示、不乐观改相位，相位帧到达后按钮消失', (WidgetTester tester) async {
       final _StopBridge bridge = _StopBridge();
-      final BridgeConnectionController controller =
-          await _boot(tester, bridge, 's-1');
+      final BridgeConnectionController controller = await _boot(
+        tester,
+        bridge,
+        's-1',
+      );
 
       await tester.tap(find.byKey(_stopKey));
       await tester.pump();
@@ -174,8 +177,7 @@ void main() {
           jsonDecode(bridge.sent.single) as Map<String, Object?>;
       expect(sent['kind'], 'stop');
       expect(sent['sid'], 's-1');
-      expect(controller.activeView!.phase, 'running',
-          reason: '不乐观改相位，真源仍是宿主帧');
+      expect(controller.activeView!.phase, 'running', reason: '不乐观改相位，真源仍是宿主帧');
       expect(controller.activeView!.error, isNull);
 
       // 宿主受理后推 settled：按钮随相位消失，发送键回归
@@ -185,11 +187,13 @@ void main() {
       expect(find.byIcon(Icons.send), findsOneWidget);
     });
 
-    testWidgets('no_session：提示「本窗口没有这个会话在运行」',
-        (WidgetTester tester) async {
+    testWidgets('no_session：提示「本窗口没有这个会话在运行」', (WidgetTester tester) async {
       final _StopBridge bridge = _StopBridge();
-      final BridgeConnectionController controller =
-          await _boot(tester, bridge, 's-1');
+      final BridgeConnectionController controller = await _boot(
+        tester,
+        bridge,
+        's-1',
+      );
 
       await tester.tap(find.byKey(_stopKey));
       await tester.pump();
@@ -208,8 +212,11 @@ void main() {
 
     testWidgets('forbidden：沿用既有权限文案', (WidgetTester tester) async {
       final _StopBridge bridge = _StopBridge();
-      final BridgeConnectionController controller =
-          await _boot(tester, bridge, 's-1');
+      final BridgeConnectionController controller = await _boot(
+        tester,
+        bridge,
+        's-1',
+      );
 
       await tester.tap(find.byKey(_stopKey));
       await tester.pump();
@@ -234,8 +241,7 @@ void main() {
       await tester.tap(find.byKey(_stopKey));
       await tester.pump();
       // 第一次点击后按钮暂时禁用（本地标记），第二次点击不得再发帧
-      final IconButton button =
-          tester.widget<IconButton>(find.byKey(_stopKey));
+      final IconButton button = tester.widget<IconButton>(find.byKey(_stopKey));
       expect(button.onPressed, isNull);
 
       await tester.tap(find.byKey(_stopKey), warnIfMissed: false);
@@ -261,8 +267,9 @@ void main() {
     ];
 
     for (final String phase in stoppablePhases) {
-      testWidgets('宝会话 phase=$phase：无停止键，发送位仍在（不可发时禁用）',
-          (WidgetTester tester) async {
+      testWidgets('宝会话 phase=$phase：无停止键，发送位仍在（不可发时禁用）', (
+        WidgetTester tester,
+      ) async {
         final BridgeConnectionController controller =
             BridgeConnectionController(store: null);
         // 先声明助手会话指针，再挂页面：页面按 `_sid == assistantSid` 判形态
@@ -281,19 +288,19 @@ void main() {
         expect(find.byKey(_stopKey), findsNothing, reason: '宝会话不渲染停止键');
         // 发送位保留（运行中不可发 → 禁用，但语义仍是发送，不是停止）
         expect(find.byIcon(Icons.send), findsOneWidget);
-        final IconButton sendButton =
-            tester.widget<IconButton>(find.ancestor(
-          of: find.byIcon(Icons.send),
-          matching: find.byType(IconButton),
-        ));
+        final IconButton sendButton = tester.widget<IconButton>(
+          find.ancestor(
+            of: find.byIcon(Icons.send),
+            matching: find.byType(IconButton),
+          ),
+        );
         expect(sendButton.onPressed, isNull);
       });
     }
 
     // 工作会话同一相位仍出停止键：防止「宝不显示」被误改成「都不显示」
     for (final String phase in stoppablePhases) {
-      testWidgets('工作会话 phase=$phase：仍渲染停止键',
-          (WidgetTester tester) async {
+      testWidgets('工作会话 phase=$phase：仍渲染停止键', (WidgetTester tester) async {
         final BridgeConnectionController controller =
             BridgeConnectionController(store: null);
         // assistantSid 指向另一条会话 ⇒ 本页是工作会话
@@ -370,7 +377,10 @@ final class _StopBridge implements RemoteBridge {
   Stream<WireFrame> get frames => _frames.stream;
 
   @override
-  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
+  Future<HelloOkFrame> open({
+    Duration? connectTimeout,
+    Duration? helloTimeout,
+  }) async {
     return const HelloOkFrame(
       serverTime: 0,
       pcId: 'test-pc',
@@ -393,19 +403,20 @@ final class _StopBridge implements RemoteBridge {
   @override
   Future<SnapshotFrame> subscribe(String sid) async {
     return parseFrame(
-      jsonEncode(<String, Object?>{
-        't': 'evt',
-        'ch': 'events',
-        'sid': sid,
-        'seq': 0,
-        'kind': 'snapshot',
-        'p': <String, Object?>{
-          'state': <String, Object?>{'phase': 'running'},
-          'pendingQueue': <Object?>[],
-          'rounds': <Object?>[],
-        },
-      }),
-    ) as SnapshotFrame;
+          jsonEncode(<String, Object?>{
+            't': 'evt',
+            'ch': 'events',
+            'sid': sid,
+            'seq': 0,
+            'kind': 'snapshot',
+            'p': <String, Object?>{
+              'state': <String, Object?>{'phase': 'running'},
+              'pendingQueue': <Object?>[],
+              'rounds': <Object?>[],
+            },
+          }),
+        )
+        as SnapshotFrame;
   }
 
   @override

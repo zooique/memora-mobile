@@ -27,13 +27,15 @@ final class SessionNamingProbe {
     required Future<SessionListOkFrame> Function() readList,
     required void Function(SessionListOkFrame) onList,
     List<Duration>? delays,
-  })  : _readList = readList,
-        _onList = onList,
-        _delays = delays ?? const <Duration>[
-          Duration(seconds: 2),
-          Duration(seconds: 4),
-          Duration(seconds: 6),
-        ];
+  }) : _readList = readList,
+       _onList = onList,
+       _delays =
+           delays ??
+           const <Duration>[
+             Duration(seconds: 2),
+             Duration(seconds: 4),
+             Duration(seconds: 6),
+           ];
 
   /// 列表读取口。
   final Future<SessionListOkFrame> Function() _readList;

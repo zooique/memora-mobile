@@ -15,13 +15,19 @@ import 'package:memora_mobile/src/contract/frame.dart';
 import 'package:memora_mobile/src/ui/session_detail_page.dart';
 
 /// 把提问卡放在底部（与真实页面同构：卡片贴输入区，上方是正文区）。
-Widget _host(List<PendingQuestion> questions, {ValueChanged<List<String>>? onSubmit}) {
+Widget _host(
+  List<PendingQuestion> questions, {
+  ValueChanged<List<String>>? onSubmit,
+}) {
   return MaterialApp(
     home: Scaffold(
       body: Column(
         children: <Widget>[
           const Expanded(child: SizedBox()),
-          QuestionCard(questions: questions, onSubmit: onSubmit ?? (List<String> _) {}),
+          QuestionCard(
+            questions: questions,
+            onSubmit: onSubmit ?? (List<String> _) {},
+          ),
         ],
       ),
     ),
@@ -29,7 +35,10 @@ Widget _host(List<PendingQuestion> questions, {ValueChanged<List<String>>? onSub
 }
 
 /// 构造一道提问。
-PendingQuestion _question(int index, {List<String> options = const <String>[]}) {
+PendingQuestion _question(
+  int index, {
+  List<String> options = const <String>[],
+}) {
   return PendingQuestion(
     slot: 'slot-$index',
     question: '问题 $index',
@@ -40,8 +49,9 @@ PendingQuestion _question(int index, {List<String> options = const <String>[]}) 
 
 /// 「提交回答」当前是否可点（禁用 = 仍有题未答）。
 bool _submitEnabled(WidgetTester tester) {
-  final FilledButton button =
-      tester.widget<FilledButton>(find.widgetWithText(FilledButton, '提交回答'));
+  final FilledButton button = tester.widget<FilledButton>(
+    find.widgetWithText(FilledButton, '提交回答'),
+  );
   return button.onPressed != null;
 }
 
@@ -61,9 +71,11 @@ Finder _questionScroll() {
 
 void main() {
   testWidgets('单题：有选项时仍提供自由输入，选完可提交', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      _question(1, options: <String>['A. 甲', 'B. 乙']),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        _question(1, options: <String>['A. 甲', 'B. 乙']),
+      ]),
+    );
 
     // 关键回归：initState 不再抛异常（曾整页冻结）
     expect(tester.takeException(), isNull);
@@ -73,7 +85,9 @@ void main() {
 
     // 未作答时提交按钮禁用
     expect(
-      tester.widget<FilledButton>(find.widgetWithText(FilledButton, '提交回答')).onPressed,
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '提交回答'))
+          .onPressed,
       isNull,
     );
 
@@ -82,41 +96,51 @@ void main() {
 
     // 选中选项后启用提交
     expect(
-      tester.widget<FilledButton>(find.widgetWithText(FilledButton, '提交回答')).onPressed,
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '提交回答'))
+          .onPressed,
       isNotNull,
     );
   });
 
   testWidgets('多题：卡片限高、题目区内部滚动、提交按钮始终可点', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      for (int index = 0; index < 8; index++) _question(index),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        for (int index = 0; index < 8; index++) _question(index),
+      ]),
+    );
     expect(tester.takeException(), isNull);
 
     // 卡片高度不超过屏幕一半（限高生效）
     final double screenHeight =
         tester.view.physicalSize.height / tester.view.devicePixelRatio;
-    expect(tester.getSize(find.byType(QuestionCard)).height, lessThan(screenHeight * 0.5 + 2));
+    expect(
+      tester.getSize(find.byType(QuestionCard)).height,
+      lessThan(screenHeight * 0.5 + 2),
+    );
 
     // 「提交回答」不能被挤出屏幕（固定在卡片底部）
     expect(find.text('提交回答').hitTestable(), findsOneWidget);
 
     // 最后一道题在初始视口外 ⇒ 题目区确实被限高并可滚动
     expect(find.text('问题 7').hitTestable(), findsNothing);
-    await tester.scrollUntilVisible(find.text('问题 7'), 100, scrollable: _questionScroll());
+    await tester.scrollUntilVisible(
+      find.text('问题 7'),
+      100,
+      scrollable: _questionScroll(),
+    );
     await tester.pumpAndSettle();
     expect(find.text('问题 7').hitTestable(), findsOneWidget);
   });
 
   testWidgets('多题：全部作答才能提交，自由输入优先于所选选项', (WidgetTester tester) async {
     List<String>? submitted;
-    await tester.pumpWidget(_host(
-      <PendingQuestion>[
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
         _question(1, options: <String>['A. 甲', 'B. 乙']),
         _question(2),
-      ],
-      onSubmit: (List<String> answers) => submitted = answers,
-    ));
+      ], onSubmit: (List<String> answers) => submitted = answers),
+    );
 
     // 只答第一题（选选项）：第二题空 ⇒ 仍禁用
     await tester.tap(find.text('A. 甲'));
@@ -137,44 +161,64 @@ void main() {
   });
 
   testWidgets('题目序列变化才重建作答；同序列保留已填内容', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      _question(1, options: <String>['A. 甲']),
-      _question(2),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        _question(1, options: <String>['A. 甲']),
+        _question(2),
+      ]),
+    );
     await tester.tap(find.text('A. 甲'));
     await tester.enterText(find.byType(TextField).at(1), '第二题');
     await tester.pump();
     expect(_submitEnabled(tester), isTrue);
 
     // 同 slot 序列（宿主重发同一组提问）⇒ 不得清掉用户已填内容
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      _question(1, options: <String>['A. 甲']),
-      _question(2),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        _question(1, options: <String>['A. 甲']),
+        _question(2),
+      ]),
+    );
     await tester.pump();
-    expect(tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text, '第二题');
+    expect(
+      tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text,
+      '第二题',
+    );
     expect(_submitEnabled(tester), isTrue);
 
     // slot 序列变了（换了一组新提问）⇒ 旧作答不得带进新题
-    await tester.pumpWidget(_host(<PendingQuestion>[_question(11), _question(12)]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[_question(11), _question(12)]),
+    );
     await tester.pump();
-    expect(tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text, isEmpty);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).at(1)).controller?.text,
+      isEmpty,
+    );
     expect(_submitEnabled(tester), isFalse);
   });
 
   testWidgets('换一组提问时题目区回到顶部', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      for (int index = 0; index < 8; index++) _question(index),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        for (int index = 0; index < 8; index++) _question(index),
+      ]),
+    );
     // 先滚到最后一道题
-    await tester.scrollUntilVisible(find.text('问题 7'), 100, scrollable: _questionScroll());
+    await tester.scrollUntilVisible(
+      find.text('问题 7'),
+      100,
+      scrollable: _questionScroll(),
+    );
     await tester.pumpAndSettle();
     expect(find.text('问题 0').hitTestable(), findsNothing);
 
     // 换一组题（slot 全变）：元素被复用，若不回顶会停在中间，看不到第一题
-    await tester.pumpWidget(_host(<PendingQuestion>[
-      for (int index = 0; index < 8; index++) _question(index + 10),
-    ]));
+    await tester.pumpWidget(
+      _host(<PendingQuestion>[
+        for (int index = 0; index < 8; index++) _question(index + 10),
+      ]),
+    );
     await tester.pumpAndSettle();
     expect(find.text('问题 10').hitTestable(), findsOneWidget);
     expect(find.text('问题 17').hitTestable(), findsNothing);

@@ -38,7 +38,9 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
   Map<String, Object?> _payloadOf(Object? event) {
     if (event is! Map<String, Object?>) return const <String, Object?>{};
     final Object? payload = event['payload'];
-    return payload is Map<String, Object?> ? payload : const <String, Object?>{};
+    return payload is Map<String, Object?>
+        ? payload
+        : const <String, Object?>{};
   }
 
   /// 单条明细行（图标 + 标题 + 内容；失败标红）。
@@ -63,14 +65,16 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
                 children: <InlineSpan>[
                   TextSpan(
                     text: title,
-                    style: TextStyle(color: effective, fontWeight: FontWeight.w500),
+                    style: TextStyle(
+                      color: effective,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
                   if (content.isNotEmpty)
                     TextSpan(
                       text: '  $content',
                       style: TextStyle(color: colors.outline),
                     ),
-
                 ],
               ),
               style: Theme.of(context).textTheme.bodySmall,
@@ -106,10 +110,10 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
         padding: const EdgeInsets.only(top: 4, bottom: 2),
         child: Text(
           '任务项',
-          style: Theme.of(context)
-              .textTheme
-              .bodySmall
-              ?.copyWith(color: colors.outline, fontWeight: FontWeight.w600),
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+            color: colors.outline,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ),
       for (final PlanItemView item in items) _planItemRow(item, colors),
@@ -147,8 +151,9 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
 
   /// 展开后的逐条明细（未识别类型跳过，不伪造）。
   List<Widget> _detailRows(ColorScheme colors) {
-    final Map<String, Map<String, Object?>> results =
-        toolResultsById(widget.events);
+    final Map<String, Map<String, Object?>> results = toolResultsById(
+      widget.events,
+    );
     final List<Widget> rows = <Widget>[];
     int index = 0;
     while (index < widget.events.length) {
@@ -272,10 +277,9 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
                 Expanded(
                   child: Text(
                     summary.text,
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: colors.outline),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                 ),
               ],
@@ -376,16 +380,14 @@ class _ToolDetailRowState extends State<_ToolDetailRow> {
                       entry.key,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall
-                          ?.copyWith(color: colors.outline),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colors.outline,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      entry.value,
-                      style: theme.textTheme.bodySmall,
-                    ),
+                    child: Text(entry.value, style: theme.textTheme.bodySmall),
                   ),
                 ],
               ),
@@ -405,8 +407,9 @@ class _ToolDetailRowState extends State<_ToolDetailRow> {
                     ),
                     Text(
                       '原始参数',
-                      style: theme.textTheme.labelSmall
-                          ?.copyWith(color: colors.outline),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.outline,
+                      ),
                     ),
                   ],
                 ),

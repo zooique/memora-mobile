@@ -36,7 +36,8 @@ Map<String, Object?> legacyJson() => <String, Object?>{
   'serverCertDerBase64': 'AAAA',
   'phoneFp': 'ABCD1234',
   'deviceName': 'legacy-phone',
-  'clientCertPem': '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n',
+  'clientCertPem':
+      '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n',
   'clientKeyPem': '-----BEGIN PRIVATE KEY-----\nY\n-----END PRIVATE KEY-----\n',
   'pairedAt': 1,
 };
@@ -54,8 +55,7 @@ void main() {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
 
-  File legacyFile() =>
-      File('${dir.path}${Platform.pathSeparator}profile.json');
+  File legacyFile() => File('${dir.path}${Platform.pathSeparator}profile.json');
   File profilesFile() =>
       File('${dir.path}${Platform.pathSeparator}profiles.json');
   File tempFile() =>
@@ -89,10 +89,9 @@ void main() {
 
     test('profiles.json 结构不认识 + 存在旧档 → 同样回退恢复', () async {
       await legacyFile().writeAsString(jsonEncode(legacyJson()));
-      await profilesFile().writeAsString(jsonEncode(<String, Object?>{
-        'version': 99,
-        'profiles': <Object?>[],
-      }));
+      await profilesFile().writeAsString(
+        jsonEncode(<String, Object?>{'version': 99, 'profiles': <Object?>[]}),
+      );
       final PairingProfileSet set = await store.loadSet();
       expect(set.profiles.single.deviceName, 'legacy-phone');
     });
@@ -164,6 +163,41 @@ void main() {
       // dispose 后定时器被取消，不会发起第二次连接
       expect(attempts, 1);
     });
+
+    test('awaitingFirstPairing：首配成功后为 false，失败后仍为 true', () async {
+      final BridgeConnectionController okController =
+          BridgeConnectionController(
+            store: store,
+            sessionFactory:
+                ({
+                  required String host,
+                  required int port,
+                  required PairingProfile profile,
+                  required String? passcode,
+                }) => _Bridge(failOpen: false),
+          );
+      addTearDown(okController.dispose);
+      await okController.importLinkAndConnect(buildLink());
+      expect(okController.status, BridgeConnectionStatus.connected);
+      expect(okController.awaitingFirstPairing, isFalse);
+
+      final BridgeConnectionController failController =
+          BridgeConnectionController(
+            store: store,
+            sessionFactory:
+                ({
+                  required String host,
+                  required int port,
+                  required PairingProfile profile,
+                  required String? passcode,
+                }) => _Bridge(failOpen: true),
+          );
+      addTearDown(failController.dispose);
+      await failController.importLinkAndConnect(buildLink());
+      expect(failController.status, BridgeConnectionStatus.failed);
+      // 首配失败后口令保留（重连要用同一条串重试），UI 应继续提示「在 PC 点允许」
+      expect(failController.awaitingFirstPairing, isTrue);
+    });
   });
 }
 
@@ -224,10 +258,8 @@ final class _Bridge implements RemoteBridge {
   Future<FsRootsFrame> requestFsRoots() => throw UnimplementedError();
 
   @override
-  Future<FsDirFrame> requestFsList({
-    required int root,
-    required String path,
-  }) => throw UnimplementedError();
+  Future<FsDirFrame> requestFsList({required int root, required String path}) =>
+      throw UnimplementedError();
 
   @override
   Future<FsFileFrame> requestFsRead({

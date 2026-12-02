@@ -95,8 +95,7 @@ void main() {
         link,
         deviceName: '测试机',
       );
-      final Map<String, Object?> broken = full.toJson()
-        ..remove('clientKeyPem');
+      final Map<String, Object?> broken = full.toJson()..remove('clientKeyPem');
       await File(
         '${directory.path}${Platform.pathSeparator}'
         '${FilePairingProfileStore.profilesFileName}',

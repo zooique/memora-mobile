@@ -46,7 +46,8 @@ void main() {
         reads += 1;
         return _list('s1', reads < 2 ? '新会话 15:00' : '整理周报');
       },
-      onList: (SessionListOkFrame list) => landed.add(list.sessions.first.title),
+      onList: (SessionListOkFrame list) =>
+          landed.add(list.sessions.first.title),
       delays: _fastSchedule,
     );
 
@@ -113,8 +114,9 @@ void main() {
   });
 
   testWidgets('详情页标题跟随宿主列表：不返回也自动更新', (WidgetTester tester) async {
-    final BridgeConnectionController controller =
-        BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     controller.sessions = <SessionSummary>[
       SessionSummary(
         sessionId: 's1',

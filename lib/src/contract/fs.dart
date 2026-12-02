@@ -13,7 +13,11 @@ part of 'frame.dart';
 
 /// 列工作区请求（`fs_list`）：`root` 省略 = 只要根名称列表。
 final class FsListRequestFrame extends WireFrame {
-  const FsListRequestFrame({required this.rid, required this.root, required this.path});
+  const FsListRequestFrame({
+    required this.rid,
+    required this.root,
+    required this.path,
+  });
 
   /// 请求 id（根列表与目录列表都可能并发，回执按它配对）。
   final String rid;
@@ -36,19 +40,31 @@ final class FsListRequestFrame extends WireFrame {
 ///
 /// 三条 fail-fast 与宿主解析同口径（发出去也会被断连，错误应停在手机侧）：
 /// `rid` 非空；`root` 非负；根列表请求不许带 path。
-FsListRequestFrame buildFsListFrame({required String rid, int? root, String? path}) {
+FsListRequestFrame buildFsListFrame({
+  required String rid,
+  int? root,
+  String? path,
+}) {
   if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
   if (root != null && root < 0) throw ArgumentError.value(root, 'root', '必须非负');
   final String trimmedPath = (path ?? '').trim();
   if (root == null && trimmedPath.isNotEmpty) {
     throw ArgumentError.value(path, 'path', '根列表请求不能带 path');
   }
-  return FsListRequestFrame(rid: rid, root: root, path: trimmedPath.isEmpty ? null : trimmedPath);
+  return FsListRequestFrame(
+    rid: rid,
+    root: root,
+    path: trimmedPath.isEmpty ? null : trimmedPath,
+  );
 }
 
 /// 读文本请求（`fs_read`）。
 final class FsReadRequestFrame extends WireFrame {
-  const FsReadRequestFrame({required this.rid, required this.root, required this.path});
+  const FsReadRequestFrame({
+    required this.rid,
+    required this.root,
+    required this.path,
+  });
 
   /// 请求 id。
   final String rid;

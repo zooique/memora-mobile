@@ -87,8 +87,7 @@ void main() {
     // 用户气泡仍是可系统长按复制的 SelectableText（只此一处：助手已换 MarkdownBody）。
     expect(
       find.byWidgetPredicate(
-        (Widget widget) =>
-            widget is SelectableText && widget.data == '帮我写个开头',
+        (Widget widget) => widget is SelectableText && widget.data == '帮我写个开头',
       ),
       findsOneWidget,
     );
@@ -97,10 +96,14 @@ void main() {
     expect(find.text('这是我的回答', findRichText: true), findsOneWidget);
     expect(find.textContaining('**', findRichText: true), findsNothing);
     // 右对齐判据：用户气泡右缘贴着屏宽 85% 处，而非铺满整屏。
-    final double screenWidth = MediaQuery.sizeOf(tester.element(find.byType(RoundCard))).width;
+    final double screenWidth = MediaQuery.sizeOf(
+      tester.element(find.byType(RoundCard)),
+    ).width;
     final Rect bubble = tester.getRect(
       find.ancestor(
-        of: find.byWidgetPredicate((Widget w) => w is SelectableText && w.data == '帮我写个开头'),
+        of: find.byWidgetPredicate(
+          (Widget w) => w is SelectableText && w.data == '帮我写个开头',
+        ),
         matching: find.byType(Container),
       ),
     );
@@ -110,10 +113,9 @@ void main() {
   testWidgets('轮底栏显示本轮起点时间 HH:MM（本地时区），且排在助手正文之后', (WidgetTester tester) async {
     // UTC 时间戳：本地时区为 GMT+8 的机器上应显示 18:05，不受格式化实现里取本地时区影响。
     await tester.pumpWidget(
-      _host(_round(
-        assistantText: '回答正文',
-        createdAt: '2026-11-28T10:05:00.000Z',
-      )),
+      _host(
+        _round(assistantText: '回答正文', createdAt: '2026-11-28T10:05:00.000Z'),
+      ),
     );
     final DateTime local = DateTime.parse('2026-11-28T10:05:00.000Z').toLocal();
     final String expected =
@@ -139,26 +141,35 @@ void main() {
     }
   });
 
-  testWidgets('底栏有整链复制按钮，内容与 PC roundChainText 同口径', (WidgetTester tester) async {
+  testWidgets('底栏有整链复制按钮，内容与 PC roundChainText 同口径', (
+    WidgetTester tester,
+  ) async {
     // 拦截 platform channel，真实读回 Clipboard.setData 写入的文本（不靠「按钮存在」糊弄）。
     String? written;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (MethodCall call) async {
         if (call.method == 'Clipboard.setData') {
-          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+          written =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },
     );
-    addTearDown(() => tester.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null));
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
 
     await tester.pumpWidget(
-      _host(_round(
-        assistantText: '第一段回答\n\n第二段回答',
-        createdAt: '2026-11-28T10:05:00.000Z',
-      )),
+      _host(
+        _round(
+          assistantText: '第一段回答\n\n第二段回答',
+          createdAt: '2026-11-28T10:05:00.000Z',
+        ),
+      ),
     );
     expect(find.byTooltip('复制整轮问答'), findsOneWidget);
     await tester.tap(find.byTooltip('复制整轮问答'));
@@ -188,7 +199,9 @@ void main() {
   });
 
   testWidgets('生成中也要有身份行（正文未到，主语不能缺席）', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(_round(metaRole: '严谨工程师', metaLlm: 'mimo-v2.6-flash')));
+    await tester.pumpWidget(
+      _host(_round(metaRole: '严谨工程师', metaLlm: 'mimo-v2.6-flash')),
+    );
     expect(find.text('严谨工程师'), findsOneWidget);
     expect(find.text('生成中…'), findsOneWidget);
     expect(
@@ -197,7 +210,9 @@ void main() {
     );
   });
 
-  testWidgets('本轮 meta 缺失 ⇒ 退回会话级角色；两处都没有 ⇒ 产品名兜底', (WidgetTester tester) async {
+  testWidgets('本轮 meta 缺失 ⇒ 退回会话级角色；两处都没有 ⇒ 产品名兜底', (
+    WidgetTester tester,
+  ) async {
     // 长轮重开：meta 被快照裁掉，会话列表还记着角色
     await tester.pumpWidget(_host(_round(), sessionRole: '共鸣小说家'));
     expect(find.text('共鸣小说家'), findsOneWidget);
@@ -207,13 +222,20 @@ void main() {
     expect(find.text('Memora'), findsOneWidget);
   });
 
-  testWidgets('宝形态（assistant）：身份行与过程时间线隐藏，正文包灰底卡片，复制按钮保留',
-      (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(metaRole: '共鸣小说家', metaLlm: 'mimo-v2.6-flash', assistantText: '回答正文'),
-      sessionRole: '共鸣小说家',
-      form: RoundForm.assistant,
-    ));
+  testWidgets('宝形态（assistant）：身份行与过程时间线隐藏，正文包灰底卡片，复制按钮保留', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          metaRole: '共鸣小说家',
+          metaLlm: 'mimo-v2.6-flash',
+          assistantText: '回答正文',
+        ),
+        sessionRole: '共鸣小说家',
+        form: RoundForm.assistant,
+      ),
+    );
 
     // 身份行与过程线整段隐藏（PC body[data-form='assistant'] 同口径）。
     expect(find.text('共鸣小说家'), findsNothing);
@@ -226,7 +248,8 @@ void main() {
         of: find.byType(MarkdownBody),
         matching: find.byWidgetPredicate(
           (Widget w) =>
-              w is Container && w.decoration is BoxDecoration &&
+              w is Container &&
+              w.decoration is BoxDecoration &&
               (w.decoration! as BoxDecoration).borderRadius != null,
         ),
       ),
@@ -236,17 +259,14 @@ void main() {
     expect(find.byTooltip('复制整轮问答'), findsOneWidget);
   });
 
-  testWidgets('「引用此回答」只在宝形态出现，工作会话不挂引用按钮',
-      (WidgetTester tester) async {
+  testWidgets('「引用此回答」只在宝形态出现，工作会话不挂引用按钮', (WidgetTester tester) async {
     final Map<String, Object?> round = _round(assistantText: '回答正文');
 
     // 宝形态：按钮出现，点击回传本轮全部助手正文（前序段 + 末段，空行分隔）。
     final List<String> quoted = <String>[];
-    await tester.pumpWidget(_host(
-      round,
-      form: RoundForm.assistant,
-      onQuoteAssistant: quoted.add,
-    ));
+    await tester.pumpWidget(
+      _host(round, form: RoundForm.assistant, onQuoteAssistant: quoted.add),
+    );
     expect(find.byTooltip('引用此回答'), findsOneWidget);
     await tester.tap(find.byTooltip('引用此回答'));
     expect(quoted, <String>['回答正文']);
@@ -256,43 +276,41 @@ void main() {
     expect(find.byTooltip('引用此回答'), findsNothing);
   });
 
-  testWidgets('「引用此回答」覆盖暂停-续跑的全部助手段（不含用户提问）',
-      (WidgetTester tester) async {
+  testWidgets('「引用此回答」覆盖暂停-续跑的全部助手段（不含用户提问）', (WidgetTester tester) async {
     final List<String> quoted = <String>[];
-    await tester.pumpWidget(_host(
-      _round(
-        assistantText: '最后一段',
-        assistantLog: <Object?>[
-          <String, Object?>{'content': '第一段'},
-          <String, Object?>{'content': '第二段'},
-        ],
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '最后一段',
+          assistantLog: <Object?>[
+            <String, Object?>{'content': '第一段'},
+            <String, Object?>{'content': '第二段'},
+          ],
+        ),
+        form: RoundForm.assistant,
+        onQuoteAssistant: quoted.add,
       ),
-      form: RoundForm.assistant,
-      onQuoteAssistant: quoted.add,
-    ));
+    );
     await tester.tap(find.byTooltip('引用此回答'));
     expect(quoted, <String>['第一段\n\n第二段\n\n最后一段']);
   });
 
-  testWidgets('生成中（无正文）不建「引用此回答」：空引用没有意义',
-      (WidgetTester tester) async {
+  testWidgets('生成中（无正文）不建「引用此回答」：空引用没有意义', (WidgetTester tester) async {
     final List<String> quoted = <String>[];
-    await tester.pumpWidget(_host(
-      _round(),
-      form: RoundForm.assistant,
-      onQuoteAssistant: quoted.add,
-    ));
+    await tester.pumpWidget(
+      _host(_round(), form: RoundForm.assistant, onQuoteAssistant: quoted.add),
+    );
     expect(find.byTooltip('引用此回答'), findsNothing);
   });
 
-  testWidgets('用户气泡 footer：复制与时间两种形态都在，引用只在宝形态',
-      (WidgetTester tester) async {
+  testWidgets('用户气泡 footer：复制与时间两种形态都在，引用只在宝形态', (WidgetTester tester) async {
     String? written;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (MethodCall call) async {
         if (call.method == 'Clipboard.setData') {
-          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+          written =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },
@@ -315,11 +333,9 @@ void main() {
     // 两种形态都保留复制与时间；引用只在宝形态出现（与轮底「引用此回答」同一判据）。
     for (final RoundForm form in RoundForm.values) {
       final List<String> quoted = <String>[];
-      await tester.pumpWidget(_host(
-        round,
-        form: form,
-        onQuoteUser: quoted.add,
-      ));
+      await tester.pumpWidget(
+        _host(round, form: form, onQuoteUser: quoted.add),
+      );
 
       expect(find.byTooltip('复制本条'), findsOneWidget);
       expect(
@@ -328,7 +344,9 @@ void main() {
         reason: '$form 的用户气泡引用按钮应与「引用此回答」同判据（仅宝形态）',
       );
       expect(
-        tester.widget<Text>(find.byKey(const ValueKey<String>('user-clock'))).data,
+        tester
+            .widget<Text>(find.byKey(const ValueKey<String>('user-clock')))
+            .data,
         expectedClock,
         reason: '$form 的 footer 时间取本轮起点 ts（与轮底栏同源）',
       );
@@ -356,33 +374,36 @@ void main() {
     }
   });
 
-  testWidgets('宝形态未注入引用回调时用户 footer 只留复制与时间',
-      (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(assistantText: '回答', createdAt: '2026-11-28T10:05:00.000Z'),
-      form: RoundForm.assistant,
-    ));
+  testWidgets('宝形态未注入引用回调时用户 footer 只留复制与时间', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        _round(assistantText: '回答', createdAt: '2026-11-28T10:05:00.000Z'),
+        form: RoundForm.assistant,
+      ),
+    );
     expect(find.byTooltip('复制本条'), findsOneWidget);
     expect(find.byTooltip('引用此气泡'), findsNothing);
   });
 
   testWidgets('宝内部种子轮没有用户气泡，也就没有 footer', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(assistantText: '汇报', userName: '__internal_settlement_seed__'),
-    ));
+    await tester.pumpWidget(
+      _host(
+        _round(assistantText: '汇报', userName: '__internal_settlement_seed__'),
+      ),
+    );
     expect(find.byTooltip('复制本条'), findsNothing);
     expect(find.byTooltip('引用此气泡'), findsNothing);
   });
 
-  testWidgets('底栏间距两种形态对齐：图标与时间留一点缝，左侧内缩一点',
-      (WidgetTester tester) async {
+  testWidgets('底栏间距两种形态对齐：图标与时间留一点缝，左侧内缩一点', (WidgetTester tester) async {
     final Map<String, Object?> round = _round(
       assistantText: '回答正文',
       createdAt: '2026-11-28T10:05:00.000Z',
     );
     // 只看向轮底栏时间（用户气泡 footer 也有一枚同值时间，按 key 区分，不混成两个匹配）。
-    final Finder clockFinder =
-        find.byKey(const ValueKey<String>('round-clock'));
+    final Finder clockFinder = find.byKey(
+      const ValueKey<String>('round-clock'),
+    );
 
     // 用卡片正文左缘作基准：底栏图标应内缩一点点（不是贴死，也不是工作会话原样的大缝）。
     for (final RoundForm form in RoundForm.values) {
@@ -401,33 +422,42 @@ void main() {
       );
       // 度量图标本体（不是 Tooltip 外框）：图标应离卡片左缘 4px（Padding 内缩）。
       final double iconLeft = tester.getTopLeft(copyIcon).dx;
-      final double gap = tester.getTopLeft(clockFinder).dx -
-          tester.getTopRight(find.descendant(
-            of: lastAction,
-            matching: find.byIcon(
-              form == RoundForm.assistant
-                  ? Icons.format_quote
-                  : Icons.copy_outlined,
-            ),
-          )).dx;
-      expect(gap, inInclusiveRange(4, 10),
-          reason: '$form 图标与时间留一点缝（6px），不紧贴死也不散开');
-      expect(iconLeft, greaterThan(0),
-          reason: '$form 底栏图标不应贴着卡片左边缘');
+      final double gap =
+          tester.getTopLeft(clockFinder).dx -
+          tester
+              .getTopRight(
+                find.descendant(
+                  of: lastAction,
+                  matching: find.byIcon(
+                    form == RoundForm.assistant
+                        ? Icons.format_quote
+                        : Icons.copy_outlined,
+                  ),
+                ),
+              )
+              .dx;
+      expect(
+        gap,
+        inInclusiveRange(4, 10),
+        reason: '$form 图标与时间留一点缝（6px），不紧贴死也不散开',
+      );
+      expect(iconLeft, greaterThan(0), reason: '$form 底栏图标不应贴着卡片左边缘');
       expect(find.byTooltip('复制整轮问答'), findsOneWidget);
     }
   });
 
   testWidgets('已收场轮默认折叠，点摘要展开后点文件回传原路径', (WidgetTester tester) async {
     final List<String> opened = <String>[];
-    await tester.pumpWidget(_host(
-      _round(
-        assistantText: '改好了',
-        status: 'complete',
-        changedFiles: <Object?>['src/a.ts', 'docs/b.md'],
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '改好了',
+          status: 'complete',
+          changedFiles: <Object?>['src/a.ts', 'docs/b.md'],
+        ),
+        onOpenChangedFile: opened.add,
       ),
-      onOpenChangedFile: opened.add,
-    ));
+    );
     // 默认折叠：只有摘要，文件名不出现
     expect(find.text('本轮改动了 2 个文件'), findsOneWidget);
     expect(find.text('src/a.ts'), findsNothing);
@@ -440,37 +470,43 @@ void main() {
   });
 
   testWidgets('运行中轮不显示清单（清单只做收场快照）', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(
-        assistantText: '进行中',
-        status: 'running',
-        changedFiles: <Object?>['src/a.ts'],
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '进行中',
+          status: 'running',
+          changedFiles: <Object?>['src/a.ts'],
+        ),
       ),
-    ));
+    );
     expect(find.textContaining('本轮改动了'), findsNothing);
     expect(find.text('src/a.ts'), findsNothing);
   });
 
   testWidgets('宝形态（assistant）不显示清单', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(
-        assistantText: '回答正文',
-        status: 'complete',
-        changedFiles: <Object?>['src/a.ts'],
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '回答正文',
+          status: 'complete',
+          changedFiles: <Object?>['src/a.ts'],
+        ),
+        form: RoundForm.assistant,
       ),
-      form: RoundForm.assistant,
-    ));
+    );
     expect(find.textContaining('本轮改动了'), findsNothing);
   });
 
   testWidgets('坏条目跳过而不拒整帧（非字符串 / 空串）', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(
-      _round(
-        assistantText: '改好了',
-        status: 'complete',
-        changedFiles: <Object?>['ok.ts', 42, '', null],
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '改好了',
+          status: 'complete',
+          changedFiles: <Object?>['ok.ts', 42, '', null],
+        ),
       ),
-    ));
+    );
     expect(find.text('本轮改动了 1 个文件'), findsOneWidget);
     await tester.tap(find.text('本轮改动了 1 个文件'));
     await tester.pump();
@@ -500,7 +536,8 @@ void main() {
       SystemChannels.platform,
       (MethodCall call) async {
         if (call.method == 'Clipboard.setData') {
-          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+          written =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },
@@ -540,7 +577,8 @@ void main() {
       SystemChannels.platform,
       (MethodCall call) async {
         if (call.method == 'Clipboard.setData') {
-          written = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+          written =
+              (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
         }
         return null;
       },
@@ -576,7 +614,9 @@ void main() {
   });
 
   testWidgets('真正由 memora宝 发送的托管输入仍画用户气泡（不误伤）', (WidgetTester tester) async {
-    await tester.pumpWidget(_host(_round(assistantText: '收到', userName: 'memora宝')));
+    await tester.pumpWidget(
+      _host(_round(assistantText: '收到', userName: 'memora宝')),
+    );
     expect(
       find.byWidgetPredicate(
         (Widget w) => w is SelectableText && w.data == '帮我写个开头',

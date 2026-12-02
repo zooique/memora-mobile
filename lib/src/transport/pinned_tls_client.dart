@@ -35,7 +35,8 @@ final class PinnedTlsClient {
        _clientKeyPem = clientKeyPem {
     // 两种材料形态互斥：同时给文件路径与 PEM 说明调用方没想清楚存哪份，
     // 贸然二选一会让「到底用了哪份」变成隐式规则（两份材料还能悄悄不一致）。
-    final bool hasPaths = clientCertificateChainPath != null || clientPrivateKeyPath != null;
+    final bool hasPaths =
+        clientCertificateChainPath != null || clientPrivateKeyPath != null;
     final bool hasPem = clientCertificatePem != null || clientKeyPem != null;
     if (hasPaths && hasPem) {
       throw ArgumentError('客户端证书材料只能给文件路径或 PEM 其中一种');

@@ -12,11 +12,11 @@ import 'package:memora_mobile/src/ui/process_event_merge.dart';
 
 /// 构造一条最小过程事件（只带合并判据消费的字段）。
 Map<String, Object?> event(int seq, String type) => <String, Object?>{
-      'type': type,
-      'seq': seq,
-      'ts': '2026-11-28T00:00:0$seq.000Z',
-      'payload': <String, Object?>{},
-    };
+  'type': type,
+  'seq': seq,
+  'ts': '2026-11-28T00:00:0$seq.000Z',
+  'payload': <String, Object?>{},
+};
 
 void main() {
   test('追加到命中轮次，其它轮原样保留', () {
@@ -69,7 +69,9 @@ void main() {
     }
     final List<Object?> events = rounds[0]['processEvents']! as List<Object?>;
     expect(
-      events.map((Object? item) => (item! as Map<String, Object?>)['seq']).toList(),
+      events
+          .map((Object? item) => (item! as Map<String, Object?>)['seq'])
+          .toList(),
       <Object?>[1, 2, 3],
     );
   });

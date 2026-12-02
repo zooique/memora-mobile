@@ -256,7 +256,8 @@ final class BridgeConnectionController extends ChangeNotifier
   final Duration autoRetryDelay;
 
   /// 单端点尝试时限的默认值（生产口径；真源见 `transport/remote_timeouts.dart`）。
-  static const Duration _defaultEndpointAttemptTimeout = remoteConnectPhaseTimeout;
+  static const Duration _defaultEndpointAttemptTimeout =
+      remoteConnectPhaseTimeout;
 
   /// 多端点总预算的默认值（生产口径；首次配对另有含批准窗口的预算）。
   static const Duration _defaultEndpointTotalBudget = remoteEndpointTotalBudget;
@@ -315,6 +316,12 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 口令（`bad_passcode`）时清空。不本地判过期——TTL 真源在宿主，过期同样回
   /// `bad_passcode` 后走同一清除点；进程重启即丢失（一次性口令不落盘）。
   String? _pendingPairingPasscode;
+
+  /// 首次配对尚未完成（仍握着宿主未消费的一次性口令）。
+  ///
+  /// UI 用它区分「首次配对」与「断线重连」：首次导入时档案在连接*前*就已落盘，
+  /// `profile != null` 无法区分两者，只有口令生命周期能。
+  bool get awaitingFirstPairing => _pendingPairingPasscode != null;
 
   /// 会话列表（宿主顺序；只剔除助手会话，留存档保留给主页分档）。
   ///
@@ -1086,7 +1093,9 @@ final class BridgeConnectionController extends ChangeNotifier
     await _closeClient(keepView: true);
     // 首次配对（带口令）要等 PC 人工批准：总预算必须把批准窗口包进去
     final bool pairing = passcode != null;
-    final Duration totalBudget = pairing ? remotePairingTotalBudget : endpointTotalBudget;
+    final Duration totalBudget = pairing
+        ? remotePairingTotalBudget
+        : endpointTotalBudget;
     final DateTime startedAt = DateTime.now();
     final List<String> attempted = <String>[];
     Object? lastError;

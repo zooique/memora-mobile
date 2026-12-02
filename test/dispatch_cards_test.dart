@@ -23,7 +23,11 @@ import 'package:memora_mobile/src/ui/dispatch_session_card.dart';
 import 'package:memora_mobile/src/ui/session_detail_page.dart';
 
 /// 造一条派发记录（宿主 `RoundView.dispatchedTo` 的元素形状）。
-Map<String, Object?> _record(String sid, {String via = 'delegate', String? text}) {
+Map<String, Object?> _record(
+  String sid, {
+  String via = 'delegate',
+  String? text,
+}) {
   return <String, Object?>{
     'sid': sid,
     'via': via,
@@ -63,7 +67,11 @@ SessionSummary _session(String sid) {
 }
 
 /// 页面宿主（真实会话）。
-Widget _host(BridgeConnectionController controller, String sid, {String? focusText}) {
+Widget _host(
+  BridgeConnectionController controller,
+  String sid, {
+  String? focusText,
+}) {
   return MaterialApp(
     home: SessionDetailPage(
       controller: controller,
@@ -168,7 +176,10 @@ final class _PushBridge implements RemoteBridge {
   Stream<WireFrame> get frames => _frames.stream;
 
   @override
-  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
+  Future<HelloOkFrame> open({
+    Duration? connectTimeout,
+    Duration? helloTimeout,
+  }) async {
     return const HelloOkFrame(
       serverTime: 0,
       pcId: 'test-pc',
@@ -222,8 +233,10 @@ final class _PushBridge implements RemoteBridge {
       throw UnimplementedError();
 
   @override
-  Future<FsFileFrame> requestFsRead({required int root, required String path}) =>
-      throw UnimplementedError();
+  Future<FsFileFrame> requestFsRead({
+    required int root,
+    required String path,
+  }) => throw UnimplementedError();
 
   @override
   Future<Uint8List> requestBlob({required String ref, String? mime}) =>
@@ -247,11 +260,7 @@ void main() {
           'archivedIds': <Object?>[],
           'assistantSid': 'assist-1',
           'dispatchedSessions': <Object?>[
-            <String, Object?>{
-              'sid': 'w-1',
-              'title': '工作会话',
-              'via': 'create',
-            },
+            <String, Object?>{'sid': 'w-1', 'title': '工作会话', 'via': 'create'},
           ],
           'runningIds': <Object?>['w-1'],
         }),
@@ -319,10 +328,7 @@ void main() {
             _record('w-1', via: 'create', text: '写第一章'),
           ],
         ),
-        _round(
-          'r2',
-          dispatchedTo: <Object?>[_record('w-2', text: '接着写')],
-        ),
+        _round('r2', dispatchedTo: <Object?>[_record('w-2', text: '接着写')]),
       ];
       final List<DispatchAnchor> anchors = dispatchAnchorsFromRounds(rounds);
       expect(
@@ -339,7 +345,11 @@ void main() {
         <Map<String, Object?>>[
           _round(
             'r1',
-            dispatchedTo: <Object?>[1, <String, Object?>{'via': 'create'}, _record('w-1')],
+            dispatchedTo: <Object?>[
+              1,
+              <String, Object?>{'via': 'create'},
+              _record('w-1'),
+            ],
           ),
         ],
       );
@@ -353,7 +363,10 @@ void main() {
   group('时间线排布', () {
     test('同一会话两轮记录出两张各钉各轮；无记录会话在跑才落流尾', () {
       final List<Map<String, Object?>> rounds = <Map<String, Object?>>[
-        _round('r1', dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '第一次')]),
+        _round(
+          'r1',
+          dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '第一次')],
+        ),
         _round('r2', dispatchedTo: <Object?>[_record('w-1', text: '第二次')]),
         _round('r3'),
       ];
@@ -414,7 +427,9 @@ void main() {
         runningIds: const <String>{},
         titleFor: (String sid) => '工作一',
       );
-      final List<DispatchCardItem> cards = items.whereType<DispatchCardItem>().toList();
+      final List<DispatchCardItem> cards = items
+          .whereType<DispatchCardItem>()
+          .toList();
       expect(cards.length, 1);
       expect(cards.single.card.roundId, 'r1');
       expect(cards.single.card.text, '派活原文');
@@ -433,8 +448,9 @@ void main() {
 
   group('宝会话页渲染', () {
     testWidgets('派活卡出现在触发轮后，点击本地导航并带上派活原文', (WidgetTester tester) async {
-      final BridgeConnectionController controller =
-          BridgeConnectionController(store: null);
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+      );
       controller.assistantSid = 'assist-1';
       controller.sessions = <SessionSummary>[_session('w-1')];
       controller.dispatchedSessions = const <DispatchedSession>[
@@ -454,7 +470,9 @@ void main() {
           _round(
             'r1',
             userText: '帮我开个会话写第一章',
-            dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '写第一章')],
+            dispatchedTo: <Object?>[
+              _record('w-1', via: 'create', text: '写第一章'),
+            ],
           ),
         ],
       );
@@ -475,16 +493,13 @@ void main() {
           .toList();
       expect(pages.length, 1, reason: '应压入目标会话详情页');
       expect(pages.single.sid, 'w-1');
-      expect(
-        pages.single.initialFocusText,
-        '写第一章',
-        reason: '目标页必须带派活原文做轮次定位',
-      );
+      expect(pages.single.initialFocusText, '写第一章', reason: '目标页必须带派活原文做轮次定位');
     });
 
     testWidgets('普通工作会话页不渲染派活卡', (WidgetTester tester) async {
-      final BridgeConnectionController controller =
-          BridgeConnectionController(store: null);
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+      );
       controller.assistantSid = 'assist-1';
       controller.sessions = <SessionSummary>[_session('w-1')];
       controller.dispatchedSessions = const <DispatchedSession>[
@@ -500,7 +515,9 @@ void main() {
         rounds: <Map<String, Object?>>[
           _round(
             'r1',
-            dispatchedTo: <Object?>[_record('w-1', via: 'create', text: '写第一章')],
+            dispatchedTo: <Object?>[
+              _record('w-1', via: 'create', text: '写第一章'),
+            ],
           ),
         ],
       );

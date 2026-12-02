@@ -20,10 +20,15 @@ final List<String> calls = <String>[];
 /// 打桩：按 [reply] 应答；null = 不设 handler（模拟 MissingPluginException）。
 void mockPower({required Object? Function(MethodCall call)? reply}) {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(powerChannel, reply == null ? null : (MethodCall call) async {
-        calls.add(call.method);
-        return reply(call);
-      });
+      .setMockMethodCallHandler(
+        powerChannel,
+        reply == null
+            ? null
+            : (MethodCall call) async {
+                calls.add(call.method);
+                return reply(call);
+              },
+      );
 }
 
 void main() {
@@ -43,9 +48,7 @@ void main() {
     });
 
     test('通道抛 PlatformException → unknown（不炸、不谎报）', () async {
-      mockPower(
-        reply: (_) => throw PlatformException(code: 'oem-stripped'),
-      );
+      mockPower(reply: (_) => throw PlatformException(code: 'oem-stripped'));
       expect(await PowerOptimize.status(), BatteryExemptionStatus.unknown);
     });
 
@@ -61,9 +64,7 @@ void main() {
     });
   });
 
-  testWidgets('设置页「后台保活」卡片：状态随通道应答上屏，按钮投递到通道', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('设置页「后台保活」卡片：状态随通道应答上屏，按钮投递到通道', (WidgetTester tester) async {
     mockPower(reply: (_) => false); // 未豁免 → 应出现「请求豁免」按钮
     final BridgeConnectionController controller = BridgeConnectionController(
       store: null,
@@ -86,9 +87,7 @@ void main() {
     expect(calls, contains('openAppSettings'));
   });
 
-  testWidgets('已豁免时不显示「请求豁免」（按钮面随状态收敛）', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('已豁免时不显示「请求豁免」（按钮面随状态收敛）', (WidgetTester tester) async {
     mockPower(reply: (_) => true);
     final BridgeConnectionController controller = BridgeConnectionController(
       store: null,

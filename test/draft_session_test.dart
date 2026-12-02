@@ -20,7 +20,9 @@ Widget _host(BridgeConnectionController controller, {String? role}) {
 
 void main() {
   testWidgets('进入草稿页不建会话：无视图、列表不增项、不显示加载态', (WidgetTester tester) async {
-    final BridgeConnectionController controller = BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     await tester.pumpWidget(_host(controller, role: '共鸣小说家'));
 
     // 宿主上还没有这个会话：未订阅快照、会话列表也没多出一项
@@ -34,7 +36,9 @@ void main() {
   });
 
   testWidgets('未连接时草稿页输入禁用，并说明原因', (WidgetTester tester) async {
-    final BridgeConnectionController controller = BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     await tester.pumpWidget(_host(controller));
 
     final TextField field = tester.widget<TextField>(find.byType(TextField));

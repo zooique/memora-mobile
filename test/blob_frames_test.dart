@@ -27,8 +27,7 @@ void main() {
     });
 
     test('无 mime：省略字段（不写空串）', () {
-      final String json =
-          buildBlobGetFrame(rid: 'b-2', ref: 'x').toWireJson();
+      final String json = buildBlobGetFrame(rid: 'b-2', ref: 'x').toWireJson();
       expect(jsonDecode(json), <String, Object?>{
         't': 'blob_get',
         'rid': 'b-2',
@@ -76,14 +75,30 @@ void main() {
       };
       expect(() => parseFrame(jsonEncode(base)), returnsNormally);
 
-      final Map<String, Object?> noSeq = Map<String, Object?>.from(base)..remove('seq');
-      expect(() => parseFrame(jsonEncode(noSeq)), throwsA(isA<FrameFormatException>()));
-      final Map<String, Object?> noTotal = Map<String, Object?>.from(base)..remove('total');
-      expect(() => parseFrame(jsonEncode(noTotal)), throwsA(isA<FrameFormatException>()));
-      final Map<String, Object?> noB64 = Map<String, Object?>.from(base)..remove('base64');
-      expect(() => parseFrame(jsonEncode(noB64)), throwsA(isA<FrameFormatException>()));
-      final Map<String, Object?> badSeq = Map<String, Object?>.from(base)..['seq'] = 1;
-      expect(() => parseFrame(jsonEncode(badSeq)), throwsA(isA<FrameFormatException>()));
+      final Map<String, Object?> noSeq = Map<String, Object?>.from(base)
+        ..remove('seq');
+      expect(
+        () => parseFrame(jsonEncode(noSeq)),
+        throwsA(isA<FrameFormatException>()),
+      );
+      final Map<String, Object?> noTotal = Map<String, Object?>.from(base)
+        ..remove('total');
+      expect(
+        () => parseFrame(jsonEncode(noTotal)),
+        throwsA(isA<FrameFormatException>()),
+      );
+      final Map<String, Object?> noB64 = Map<String, Object?>.from(base)
+        ..remove('base64');
+      expect(
+        () => parseFrame(jsonEncode(noB64)),
+        throwsA(isA<FrameFormatException>()),
+      );
+      final Map<String, Object?> badSeq = Map<String, Object?>.from(base)
+        ..['seq'] = 1;
+      expect(
+        () => parseFrame(jsonEncode(badSeq)),
+        throwsA(isA<FrameFormatException>()),
+      );
     });
   });
 }

@@ -30,7 +30,9 @@ enum SessionGroup {
 SessionGroup groupOfSession(SessionSummary session, Set<String> archivedIds) {
   // hosted 优先：即使被打了留存标记，也仍是「助手建的」那一档。
   if (session.origin == 'hosted') return SessionGroup.hosted;
-  return archivedIds.contains(session.sessionId) ? SessionGroup.archived : SessionGroup.recent;
+  return archivedIds.contains(session.sessionId)
+      ? SessionGroup.archived
+      : SessionGroup.recent;
 }
 
 /// 三档分区结果（各组互斥，条目总数恒等于入参会话数）。

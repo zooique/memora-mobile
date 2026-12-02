@@ -21,8 +21,14 @@ void main() {
 
     test('纯空白标题归一为未给；正常标题去首尾空白', () {
       expect(buildSessionCreateFrame(rid: 'c-1', title: '   ').title, isNull);
-      expect(buildSessionCreateFrame(rid: 'c-2', title: ' 整理周报 ').title, '整理周报');
-      expect(buildSessionCreateFrame(rid: 'c-3', title: '周报').toWireJson(), contains('"title":"周报"'));
+      expect(
+        buildSessionCreateFrame(rid: 'c-2', title: ' 整理周报 ').title,
+        '整理周报',
+      );
+      expect(
+        buildSessionCreateFrame(rid: 'c-3', title: '周报').toWireJson(),
+        contains('"title":"周报"'),
+      );
     });
 
     test('rid 空串 fail-fast（宿主会判坏帧断连）', () {
@@ -30,10 +36,15 @@ void main() {
     });
 
     test('role：有值才输出键，空串 / 纯空白归一为未给（宿主走默认 → 兜底包）', () {
-      final String withRole =
-          buildSessionCreateFrame(rid: 'c-1', role: ' 共鸣小说家 ').toWireJson();
+      final String withRole = buildSessionCreateFrame(
+        rid: 'c-1',
+        role: ' 共鸣小说家 ',
+      ).toWireJson();
       expect(withRole, contains('"role":"共鸣小说家"'));
-      expect(buildSessionCreateFrame(rid: 'c-2', role: '').toWireJson(), isNot(contains('role')));
+      expect(
+        buildSessionCreateFrame(rid: 'c-2', role: '').toWireJson(),
+        isNot(contains('role')),
+      );
       expect(buildSessionCreateFrame(rid: 'c-3', role: '   ').role, isNull);
     });
   });
@@ -53,15 +64,19 @@ void main() {
     });
 
     test('role 为宿主实际落成值：有则接住（手机不得用自己选的名字回填）', () {
-      final SessionCreatedFrame created = parseFrame(
-        '{"t":"session_created","ch":"ctl","rid":"c-1","sid":"s-1","title":"新会话","role":"严谨工程师"}',
-      ) as SessionCreatedFrame;
+      final SessionCreatedFrame created =
+          parseFrame(
+                '{"t":"session_created","ch":"ctl","rid":"c-1","sid":"s-1","title":"新会话","role":"严谨工程师"}',
+              )
+              as SessionCreatedFrame;
       expect(created.role, '严谨工程师');
     });
 
     test('缺 sid 即契约违规（不静默降级成空身份）', () {
       expect(
-        () => parseFrame('{"t":"session_created","ch":"ctl","rid":"c-1","title":"新会话"}'),
+        () => parseFrame(
+          '{"t":"session_created","ch":"ctl","rid":"c-1","title":"新会话"}',
+        ),
         throwsA(isA<FrameFormatException>()),
       );
     });
@@ -69,8 +84,14 @@ void main() {
 
   group('role_list / role_list_ok', () {
     test('上行带 rid，空串 fail-fast（与其它请求帧同口径）', () {
-      expect(buildRoleListFrame(rid: 'rl-1').toWireJson(), contains('"t":"role_list"'));
-      expect(buildRoleListFrame(rid: 'rl-1').toWireJson(), contains('"rid":"rl-1"'));
+      expect(
+        buildRoleListFrame(rid: 'rl-1').toWireJson(),
+        contains('"t":"role_list"'),
+      );
+      expect(
+        buildRoleListFrame(rid: 'rl-1').toWireJson(),
+        contains('"rid":"rl-1"'),
+      );
       expect(() => buildRoleListFrame(rid: ''), throwsArgumentError);
     });
 

@@ -24,7 +24,9 @@ Future<void> main() async {
   final PairingProfileStore? store = directory == null
       ? null
       : FilePairingProfileStore(directory);
-  final BridgeConnectionController controller = BridgeConnectionController(store: store);
+  final BridgeConnectionController controller = BridgeConnectionController(
+    store: store,
+  );
   // 启动即恢复已保存档案并自动重连（一次授权后不再需要用户操作）；
   // 不 await：首屏先出，连接结果由控制器广播给两个页面。
   unawaited(controller.loadSaved(autoConnect: true));

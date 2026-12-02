@@ -233,8 +233,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
         _bottomSnappedSid != view.sid) {
       _bottomSnappedSid = view.sid;
       final String? focus = _pendingFocusText;
-      final int focusIndex =
-          focus == null ? -1 : roundIndexForText(view.rounds, focus);
+      final int focusIndex = focus == null
+          ? -1
+          : roundIndexForText(view.rounds, focus);
       // 原文只消费一次：快照后续增量替换轮次时不重复拽回同一轮。
       _pendingFocusText = null;
       final Object? focusRoundId = focusIndex >= 0
@@ -590,11 +591,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// @param view         当前会话视图（唯一数据源）
   /// @param index        `view.rounds` 里的轮下标
   /// @param recordedRole 会话级角色（本轮 meta 被裁剪时的兜底）
-  Widget _buildRoundCard(
-    SessionView view,
-    int index,
-    String? recordedRole,
-  ) {
+  Widget _buildRoundCard(SessionView view, int index, String? recordedRole) {
     final Map<String, Object?> round = view.rounds[index];
     final Object? roundId = round['id'];
     // 只有派活卡点进来的目标轮挂 GlobalKey：每轮都挂会让 key 频繁换主、丢失元素复用。
@@ -623,11 +620,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       onOpenChangedFile: (String path) {
         Navigator.of(context).push(
           MaterialPageRoute<void>(
-            builder: (_) => FileViewPage(
-              api: widget.controller,
-              root: 0,
-              path: path,
-            ),
+            builder: (_) =>
+                FileViewPage(api: widget.controller, root: 0, path: path),
           ),
         );
       },
@@ -737,11 +731,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                             final List<DispatchTimelineItem>? timeline =
                                 dispatchTimeline;
                             if (timeline == null) {
-                              return _buildRoundCard(
-                                view,
-                                index,
-                                recordedRole,
-                              );
+                              return _buildRoundCard(view, index, recordedRole);
                             }
                             final DispatchTimelineItem item = timeline[index];
                             if (item is DispatchCardItem) {
@@ -801,46 +791,43 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
             ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: _input,
-            builder: (
-              BuildContext context,
-              TextEditingValue value,
-              Widget? child,
-            ) {
-              final bool hasText = value.text.trim().isNotEmpty;
-              final bool composerEnabled = _canSend(connected, view);
-              final bool running = view?.isRunning ?? false;
-              // 运行中：有文本 = 插话发送；空文本 = 工作会话停止。
-              // 宝会话没有停止键（宿主 assistant 形态只有发送语义），空文本时
-              // 保留发送位并禁用，不冒充停止。
-              final bool showStop =
-                  !isAssistantSession &&
-                  isStoppablePhase(view?.phase) &&
-                  !(running && hasText);
-              return _InputBar(
-                controller: _input,
-                // 输入框在运行中不再整体禁用；运行中「能不能发」由 sendEnabled 单独判
-                enabled: composerEnabled,
-                sendEnabled: composerEnabled && (!running || hasText),
-                hint: _inputHint(view, connected),
-                onSend: _send,
-                canStop: showStop,
-                stopping: _stopping,
-                onStop: _stop,
-                // 插话只承载文本：运行中不给附件入口，避免图片被静默留下
-                onPick: composerEnabled && !running ? _onPick : null,
-                pendingImages: _pendingImages,
-                quotedText: _quoteText,
-                onRemoveQuote: _clearQuote,
-                onRemoveImage: (int index) {
-                  setState(
-                    () => _pendingImages = <ImageProposal>[
-                      ..._pendingImages.sublist(0, index),
-                      ..._pendingImages.sublist(index + 1),
-                    ],
+            builder:
+                (BuildContext context, TextEditingValue value, Widget? child) {
+                  final bool hasText = value.text.trim().isNotEmpty;
+                  final bool composerEnabled = _canSend(connected, view);
+                  final bool running = view?.isRunning ?? false;
+                  // 运行中：有文本 = 插话发送；空文本 = 工作会话停止。
+                  // 宝会话没有停止键（宿主 assistant 形态只有发送语义），空文本时
+                  // 保留发送位并禁用，不冒充停止。
+                  final bool showStop =
+                      !isAssistantSession &&
+                      isStoppablePhase(view?.phase) &&
+                      !(running && hasText);
+                  return _InputBar(
+                    controller: _input,
+                    // 输入框在运行中不再整体禁用；运行中「能不能发」由 sendEnabled 单独判
+                    enabled: composerEnabled,
+                    sendEnabled: composerEnabled && (!running || hasText),
+                    hint: _inputHint(view, connected),
+                    onSend: _send,
+                    canStop: showStop,
+                    stopping: _stopping,
+                    onStop: _stop,
+                    // 插话只承载文本：运行中不给附件入口，避免图片被静默留下
+                    onPick: composerEnabled && !running ? _onPick : null,
+                    pendingImages: _pendingImages,
+                    quotedText: _quoteText,
+                    onRemoveQuote: _clearQuote,
+                    onRemoveImage: (int index) {
+                      setState(
+                        () => _pendingImages = <ImageProposal>[
+                          ..._pendingImages.sublist(0, index),
+                          ..._pendingImages.sublist(index + 1),
+                        ],
+                      );
+                    },
                   );
                 },
-              );
-            },
           ),
         ],
       ),
@@ -1404,11 +1391,13 @@ class RoundCard extends StatelessWidget {
       final Object? value = item['sha256'];
       if (value is! String || value.isEmpty) continue;
       final Object? nameValue = item['name'];
-      final String name =
-          nameValue is String && nameValue.isNotEmpty ? nameValue : '图片';
+      final String name = nameValue is String && nameValue.isNotEmpty
+          ? nameValue
+          : '图片';
       final Object? mimeValue = item['mime'];
-      final String? mime =
-          mimeValue is String && mimeValue.isNotEmpty ? mimeValue : null;
+      final String? mime = mimeValue is String && mimeValue.isNotEmpty
+          ? mimeValue
+          : null;
       out.add(
         Padding(
           padding: const EdgeInsets.only(top: 6),
@@ -1434,7 +1423,9 @@ class RoundCard extends StatelessWidget {
     // 宝内部种子轮（唤醒 / 补派等内部触发）：按宿主同一判据只进模型上下文、不进用户时间线。
     // 宿主实时回声与历史重放都跳过该 user 气泡；手机若不跟判，内部提示词会被伪装成用户输入。
     final bool internalSeed = _isInternalSeed(round['userMessage']);
-    final String userText = internalSeed ? '' : _contentOf(round['userMessage']);
+    final String userText = internalSeed
+        ? ''
+        : _contentOf(round['userMessage']);
     // 用户附件按 sha256 查本地留影：命中显示缩略图，miss 显示诚实文字卡。
     // 不按位次对齐（宿主可能拒收某张图），不造空 src。内部种子轮整块不画（含附件）。
     final List<Widget> imagePreviews = internalSeed
@@ -1454,8 +1445,9 @@ class RoundCard extends StatelessWidget {
         .where((String segment) => segment.isNotEmpty)
         .join('\n\n');
     // 截断信号是**对象**（宿主 `trimRound` 的计数），不是布尔——按对象读，读不到即未裁剪。
-    final ({int processEvents, int assistantLog})? truncated =
-        _truncatedCounts(round['truncated']);
+    final ({int processEvents, int assistantLog})? truncated = _truncatedCounts(
+      round['truncated'],
+    );
     final bool running = round['status'] == 'running';
     // 每轮文件改动清单：宿主落盘快照（主根相对 POSIX）。缺省 / 非数组 / 坏条目一律跳过——
     // 展示字段的问题不拒整帧（与提问解析同一宽容口径）。仅已收场轮显示，运行中不闪。
@@ -1684,7 +1676,9 @@ class RoundCard extends StatelessWidget {
                   ),
                 // 引用此回答（仅宝形态）：插在复制与时间之间，与 PC assistant 底栏同序。
                 // 没有正文（生成中 / 空回答）时不建按钮——引用空串没有意义。
-                if (isAssistant && onQuoteAssistant != null && answerText.isNotEmpty)
+                if (isAssistant &&
+                    onQuoteAssistant != null &&
+                    answerText.isNotEmpty)
                   _CardIconButton(
                     key: const ValueKey<String>('round-quote-answer'),
                     tooltip: '引用此回答',
@@ -1824,11 +1818,7 @@ class _UserMessageFooter extends StatelessWidget {
 /// 用 tertiary 容器 + 引号图标 + 「引用：」前缀，一眼分清两种「引用」。
 class _QuoteCapsule extends StatelessWidget {
   /// 构造引用胶囊。
-  const _QuoteCapsule({
-    super.key,
-    required this.text,
-    required this.onRemove,
-  });
+  const _QuoteCapsule({super.key, required this.text, required this.onRemove});
 
   /// 快照原文（摘要截断 / 全文 tooltip 都从这里取）。
   final String text;
@@ -1851,11 +1841,7 @@ class _QuoteCapsule extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(
-            Icons.format_quote,
-            size: 14,
-            color: colors.onTertiaryContainer,
-          ),
+          Icon(Icons.format_quote, size: 14, color: colors.onTertiaryContainer),
           const SizedBox(width: 4),
           Flexible(
             child: Tooltip(
@@ -2218,7 +2204,9 @@ class _AttachmentImageState extends State<_AttachmentImage> {
 
   /// 失败原因 → 用户可读文案（宿主真因优先，其次超时，最后兜底）。
   String _errorText(Object err) {
-    if (err is BridgeErrorException && err.message != null && err.message!.isNotEmpty) {
+    if (err is BridgeErrorException &&
+        err.message != null &&
+        err.message!.isNotEmpty) {
       return err.message!;
     }
     if (err is TimeoutException) return '加载超时，暂不预览';
@@ -2247,4 +2235,3 @@ class _AttachmentImageState extends State<_AttachmentImage> {
     );
   }
 }
-

@@ -15,8 +15,12 @@ Map<String, Object?> ev(
   String type,
   int seq, [
   Map<String, Object?> payload = const <String, Object?>{},
-]) =>
-    <String, Object?>{'type': type, 'seq': seq, 'ts': 't', 'payload': payload};
+]) => <String, Object?>{
+  'type': type,
+  'seq': seq,
+  'ts': 't',
+  'payload': payload,
+};
 
 void main() {
   testWidgets('摘要按宿主口径统计思考 / 工具 / 失败', (WidgetTester tester) async {
@@ -26,10 +30,22 @@ void main() {
           body: ProcessTimeline(
             events: <Object?>[
               ev('thought', 1, <String, Object?>{'content': '想一下'}),
-              ev('tool_start', 2, <String, Object?>{'toolCallId': 'c1', 'name': 'read_file'}),
-              ev('tool_result', 3, <String, Object?>{'toolCallId': 'c1', 'ok': true}),
-              ev('tool_start', 4, <String, Object?>{'toolCallId': 'c2', 'name': 'run_command'}),
-              ev('tool_result', 5, <String, Object?>{'toolCallId': 'c2', 'ok': false}),
+              ev('tool_start', 2, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'read_file',
+              }),
+              ev('tool_result', 3, <String, Object?>{
+                'toolCallId': 'c1',
+                'ok': true,
+              }),
+              ev('tool_start', 4, <String, Object?>{
+                'toolCallId': 'c2',
+                'name': 'run_command',
+              }),
+              ev('tool_result', 5, <String, Object?>{
+                'toolCallId': 'c2',
+                'ok': false,
+              }),
             ],
           ),
         ),
@@ -46,8 +62,14 @@ void main() {
         home: Scaffold(
           body: ProcessTimeline(
             events: <Object?>[
-              ev('tool_start', 1, <String, Object?>{'toolCallId': 'c1', 'name': 'read_file'}),
-              ev('tool_result', 2, <String, Object?>{'toolCallId': 'c1', 'ok': true}),
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'read_file',
+              }),
+              ev('tool_result', 2, <String, Object?>{
+                'toolCallId': 'c1',
+                'ok': true,
+              }),
             ],
           ),
         ),
@@ -67,12 +89,15 @@ void main() {
         home: Scaffold(
           body: ProcessTimeline(
             events: <Object?>[
-              ev('tool_start', 1, <String, Object?>{'toolCallId': 'c1', 'name': 'run_command'}),
-              ev(
-                'tool_result',
-                2,
-                <String, Object?>{'toolCallId': 'c1', 'ok': false, 'blocked': true},
-              ),
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'run_command',
+              }),
+              ev('tool_result', 2, <String, Object?>{
+                'toolCallId': 'c1',
+                'ok': false,
+                'blocked': true,
+              }),
             ],
           ),
         ),
@@ -126,7 +151,10 @@ void main() {
                 'message': '连接被重置',
                 'category': 'connection',
               }),
-              ev('aborted', 2, <String, Object?>{'reason': 'x', 'stopReason': 'user'}),
+              ev('aborted', 2, <String, Object?>{
+                'reason': 'x',
+                'stopReason': 'user',
+              }),
             ],
           ),
         ),
@@ -197,7 +225,8 @@ void main() {
     await tester.pump();
     expect(
       find.byWidgetPredicate(
-        (Widget widget) => widget is SelectableText && widget.data == 'npm test',
+        (Widget widget) =>
+            widget is SelectableText && widget.data == 'npm test',
       ),
       findsOneWidget,
     );

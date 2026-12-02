@@ -48,7 +48,8 @@ final class PowerOptimize {
   }
 
   /// 弹系统对话框请求豁免；`false` = 拉不起系统对话框（调用方改引导「打开应用设置」）。
-  static Future<bool> requestIgnore() => _invoke('requestIgnoreBatteryOptimizations');
+  static Future<bool> requestIgnore() =>
+      _invoke('requestIgnoreBatteryOptimizations');
 
   /// 打开本应用的系统设置页（OEM 自启 / 后台策略多在此页）。
   static Future<bool> openAppSettings() => _invoke('openAppSettings');

@@ -124,7 +124,11 @@ SubFrame buildSubFrame({required String sid}) {
 /// （`rid` 必填；`title` 可省，空串/纯空白按未给）。宿主回 `session_created{rid,sid,title}`
 /// 或 `err{rid,code}`；两类都按 `rid` 配对。
 final class SessionCreateRequestFrame extends WireFrame {
-  const SessionCreateRequestFrame({required this.rid, required this.title, required this.role});
+  const SessionCreateRequestFrame({
+    required this.rid,
+    required this.title,
+    required this.role,
+  });
 
   /// 上行请求 id（回执与错误帧都按它定址）。
   final String rid;
@@ -173,7 +177,8 @@ final class RoleListRequestFrame extends WireFrame {
   /// 请求 id（宿主回执原样带回，用于对账；不参与定址）。
   final String rid;
 
-  String toWireJson() => jsonEncode(<String, Object?>{'t': 'role_list', 'rid': rid});
+  String toWireJson() =>
+      jsonEncode(<String, Object?>{'t': 'role_list', 'rid': rid});
 }
 
 /// 构造一条 `role_list` 上行帧（`rid` 空串 fail-fast，与其它请求帧同口径）。
@@ -443,7 +448,8 @@ final class RolePackMeta {
   factory RolePackMeta.fromJson(Map<String, Object?> json) {
     return RolePackMeta(
       name: _requireString(json, 'name'),
-      displayName: _optionalString(json, 'displayName') ?? _requireString(json, 'name'),
+      displayName:
+          _optionalString(json, 'displayName') ?? _requireString(json, 'name'),
       description: _optionalString(json, 'description') ?? '',
     );
   }
@@ -463,7 +469,11 @@ final class RolePackMeta {
 /// `defaultName` = 宿主的用户级默认包（没设过 = null）；手机只用来预选，
 /// 不据此写 meta（写 meta 的是宿主）。
 final class RoleListOkFrame extends WireFrame {
-  const RoleListOkFrame({required this.rid, required this.packs, required this.defaultName});
+  const RoleListOkFrame({
+    required this.rid,
+    required this.packs,
+    required this.defaultName,
+  });
 
   /// 从 `role_list_ok` 封套构造；`packs` 不是数组即抛。
   factory RoleListOkFrame.fromEnvelope(Map<String, Object?> envelope) {

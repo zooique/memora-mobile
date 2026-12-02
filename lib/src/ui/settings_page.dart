@@ -87,6 +87,8 @@ class _SettingsPageState extends State<SettingsPage> {
       _linkController.text.trim(),
       label: label,
     );
+    // await 期间页面可能已被关闭（State 已 dispose），此时再碰 TextEditingController 会抛错
+    if (!mounted) return;
     // 导入成功才清空连接串：串里含客户端私钥材料，不该长期留在输入框里；
     // 失败保留原文——用户可以直接改一处重试，不用重新复制。
     if (widget.controller.status == BridgeConnectionStatus.connected) {
@@ -133,10 +135,7 @@ class _SettingsPageState extends State<SettingsPage> {
     );
     input.dispose();
     if (result == null) return;
-    await widget.controller.renameProfile(
-      profile.phoneFp,
-      result.trim(),
-    );
+    await widget.controller.renameProfile(profile.phoneFp, result.trim());
   }
 
   /// 删除前的二次确认（删除不可逆：档案里是客户端身份材料，删了只能回 PC 重新配对）。
@@ -172,7 +171,8 @@ class _SettingsPageState extends State<SettingsPage> {
   /// 用最小合法 snapshot 封套（字段形状与主仓 golden fixture 一致）；
   /// 只有解析出 [SnapshotFrame] 才算通过。
   void _runContractSelfTest() {
-    const String rawFrame = '{"t":"evt","kind":"snapshot","sid":"self-test",'
+    const String rawFrame =
+        '{"t":"evt","kind":"snapshot","sid":"self-test",'
         '"seq":0,"p":{"state":{"phase":"idle"},"rounds":[],"pendingQueue":[]}}';
     try {
       final WireFrame frame = parseFrame(rawFrame);
@@ -239,7 +239,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     '在 PC 的「设置 → 远程控制」生成配对连接串，复制后粘贴到这里。'
                     '每台手机要单独生成一次配对码（一条串只登记一台设备，最多 3 台）；'
                     '被 PC 批准后会用同一身份自动重连，不再需要口令。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -277,7 +279,10 @@ class _SettingsPageState extends State<SettingsPage> {
                         child: const Text('重新连接'),
                       ),
                       TextButton(
-                        onPressed: busy || controller.status != BridgeConnectionStatus.connected
+                        onPressed:
+                            busy ||
+                                controller.status !=
+                                    BridgeConnectionStatus.connected
                             ? null
                             : () => controller.disconnect(),
                         child: const Text('断开'),
@@ -301,7 +306,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 8),
                     Text(
                       controller.notice!,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.outline),
                     ),
                   ],
                 ],
@@ -324,10 +331,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 8),
                     Text(
                       '点按切换连接；每份档案是一台 PC 的独立身份（PC 侧设备表各占一行）。',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: colors.outline),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.outline),
                     ),
                     const SizedBox(height: 4),
                     for (final PairingProfile item in controller.profiles)
@@ -344,9 +350,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         title: Text(_displayName(item)),
                         subtitle: Text(
                           '${item.endpoint} · ${item.phoneFp.substring(0, 8)}…',
-                          style: Theme.of(context)
-                              .textTheme
-                              .bodySmall
+                          style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: colors.outline),
                         ),
                         trailing: PopupMenuButton<String>(
@@ -393,7 +397,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text('当前档案', style: Theme.of(context).textTheme.titleMedium),
+                    Text(
+                      '当前档案',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                     const SizedBox(height: 8),
                     Text('名称：${_displayName(controller.profile!)}'),
                     Text('地址：${controller.profile!.endpoint}'),
@@ -401,10 +408,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(
                       '设备指纹：${controller.profile!.phoneFp.substring(0, 8)}…'
                       '（PC 设置页可核对 / 撤销）',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: colors.outline),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.outline),
                     ),
                     const SizedBox(height: 8),
                     Align(
@@ -429,10 +435,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     Text(
                       '「删除」只删手机本地档案；要让 PC 彻底拒绝这台设备，请在 PC 设置页撤销。',
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: colors.outline),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.outline),
                     ),
                   ],
                 ),
@@ -452,7 +457,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text(
                     '系统可能在后台限制连接；建议把 memora 加入电池优化白名单，'
                     '切后台时才不会断连。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                   const SizedBox(height: 8),
                   Text('电池豁免：$_exemptionLabel'),
@@ -492,7 +499,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: 8),
                   Text(
                     '用一份最小快照帧实跑解析，确认本 App 与主仓契约真源没有脱节。',
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(color: colors.outline),
                   ),
                   const SizedBox(height: 12),
                   FilledButton.tonal(
@@ -504,7 +513,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     Text(
                       _selfTestResult!,
                       style: TextStyle(
-                        color: _selfTestPassed == true ? colors.primary : colors.error,
+                        color: _selfTestPassed == true
+                            ? colors.primary
+                            : colors.error,
                         fontFamily: 'Consolas',
                       ),
                     ),
@@ -543,12 +554,16 @@ class _SettingsPageState extends State<SettingsPage> {
                       '手机端可以：看会话列表、进会话看轮次与流式输出、发提示词、处理审批卡。'
                       '连接使用双向证书指纹固定（mTLS），首次配对需在 PC 上确认；'
                       '每台手机独立身份，最多登记 3 台，PC 侧可单独撤销任意一台。',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.outline),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.outline),
                     ),
                     const SizedBox(height: 8),
                     Text(
                       '查看用途、插件版本要求、配对步骤与下载地址',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors.primary),
+                      style: Theme.of(
+                        context,
+                      ).textTheme.bodySmall?.copyWith(color: colors.primary),
                     ),
                   ],
                 ),

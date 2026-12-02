@@ -87,11 +87,19 @@ void main() {
 
     test('rid / sid 空串 fail-fast（宿主会判坏帧断连）', () {
       expect(
-        () => buildAnswerCommandFrame(rid: '', sid: 's1', answers: const <String>[]),
+        () => buildAnswerCommandFrame(
+          rid: '',
+          sid: 's1',
+          answers: const <String>[],
+        ),
         throwsArgumentError,
       );
       expect(
-        () => buildAnswerCommandFrame(rid: 'r-1', sid: '', answers: const <String>[]),
+        () => buildAnswerCommandFrame(
+          rid: 'r-1',
+          sid: '',
+          answers: const <String>[],
+        ),
         throwsArgumentError,
       );
     });

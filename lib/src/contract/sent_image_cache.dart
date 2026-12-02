@@ -88,7 +88,8 @@ final class SentImageCache {
   /// 从最旧开始逐出，直到总字节与条目数都在上限内。
   void _evict() {
     while (_bytesBySha.isNotEmpty &&
-        (_totalBytes > maxSentImageCacheBytes || _bytesBySha.length > maxSentImageEntries)) {
+        (_totalBytes > maxSentImageCacheBytes ||
+            _bytesBySha.length > maxSentImageEntries)) {
       final String oldest = _bytesBySha.keys.first;
       final Uint8List? removed = _bytesBySha.remove(oldest);
       if (removed != null) _totalBytes -= removed.length;

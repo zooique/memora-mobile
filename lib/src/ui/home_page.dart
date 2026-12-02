@@ -391,8 +391,8 @@ class _EmptySessions extends StatelessWidget {
         hint = '点右下角「＋」新建一个，或进「Memora 宝」让它帮你开一个。';
       case BridgeConnectionStatus.connecting:
         title = '正在连接 PC…';
-        // 首次配对（尚无档案）才提示去 PC 点允许；断线重连不重复配对方，别误导。
-        hint = controller.profile == null
+        // 只有首次配对（口令未消费）才提示去 PC 点允许；断线重连不重复配对方，别误导。
+        hint = controller.awaitingFirstPairing
             ? '首次配对需要在 PC 上点「允许」。'
             : '连接中断，正在自动重连…';
       case BridgeConnectionStatus.failed:

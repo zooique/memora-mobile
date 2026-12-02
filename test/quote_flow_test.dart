@@ -48,10 +48,7 @@ Widget _host(BridgeConnectionController controller, String sid) {
 void main() {
   group('composeQuotedMessage（与 PC quoteDraft.consumeFor 同口径）', () {
     test('逐行加 > 前缀，块与原文之间空一行', () {
-      expect(
-        composeQuotedMessage('第一行\n第二行', '我的问题'),
-        '> 第一行\n> 第二行\n\n我的问题',
-      );
+      expect(composeQuotedMessage('第一行\n第二行', '我的问题'), '> 第一行\n> 第二行\n\n我的问题');
     });
 
     test('CRLF 先归一成 LF，避免 \\r 留在引用行尾', () {
@@ -69,12 +66,11 @@ void main() {
     });
   });
 
-  testWidgets('宝会话：引用胶囊出现 / 覆盖 / 清空，且不写进输入框', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('宝会话：引用胶囊出现 / 覆盖 / 清空，且不写进输入框', (WidgetTester tester) async {
     const String sid = 'assist-1';
-    final BridgeConnectionController controller =
-        BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     controller.assistantSid = sid;
     await tester.pumpWidget(_host(controller, sid));
     await tester.pump();
@@ -106,7 +102,9 @@ void main() {
 
     // 胶囊在输入框上方（不是塞进输入框）。
     expect(
-      tester.getBottomLeft(find.byKey(const ValueKey<String>('quote-capsule'))).dy,
+      tester
+          .getBottomLeft(find.byKey(const ValueKey<String>('quote-capsule')))
+          .dy,
       lessThanOrEqualTo(tester.getTopLeft(find.byType(TextField)).dy),
     );
     expect(
@@ -122,7 +120,9 @@ void main() {
     expect(find.text('引用：$summaryA'), findsNothing);
 
     // ✕ 清空快照，输入框仍为空。
-    await tester.tap(find.byKey(const ValueKey<String>('quote-capsule-remove')));
+    await tester.tap(
+      find.byKey(const ValueKey<String>('quote-capsule-remove')),
+    );
     await tester.pump();
     expect(find.byKey(const ValueKey<String>('quote-capsule')), findsNothing);
     expect(
@@ -131,12 +131,11 @@ void main() {
     );
   });
 
-  testWidgets('工作会话：底栏不出「引用此回答」（只有整链复制）', (
-    WidgetTester tester,
-  ) async {
+  testWidgets('工作会话：底栏不出「引用此回答」（只有整链复制）', (WidgetTester tester) async {
     const String sid = 'work-1';
-    final BridgeConnectionController controller =
-        BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     // 宿主下发的宝指针是另一个会话：本页不是宝页，不得出现引用按钮。
     controller.assistantSid = 'assist-1';
     await tester.pumpWidget(_host(controller, sid));
@@ -148,8 +147,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.byTooltip('引用此回答'), findsNothing);
-    expect(find.byTooltip('引用此气泡'), findsNothing,
-        reason: '工作会话用户气泡只保留复制与时间');
+    expect(find.byTooltip('引用此气泡'), findsNothing, reason: '工作会话用户气泡只保留复制与时间');
     expect(find.byTooltip('复制整轮问答'), findsOneWidget);
     expect(find.byTooltip('复制本条'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('user-clock')), findsOneWidget);

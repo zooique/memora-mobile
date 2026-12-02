@@ -14,8 +14,12 @@ Map<String, Object?> ev(
   String type,
   int seq, [
   Map<String, Object?> payload = const <String, Object?>{},
-]) =>
-    <String, Object?>{'type': type, 'seq': seq, 'ts': 't', 'payload': payload};
+]) => <String, Object?>{
+  'type': type,
+  'seq': seq,
+  'ts': 't',
+  'payload': payload,
+};
 
 void main() {
   group('summarizeProcess', () {
@@ -103,8 +107,10 @@ void main() {
     });
 
     test('长文本键只报字数，普通值超长截断', () {
-      final String longNote =
-          List<String>.filled(ARG_VALUE_LIMIT + 10, 'x').join();
+      final String longNote = List<String>.filled(
+        ARG_VALUE_LIMIT + 10,
+        'x',
+      ).join();
       final ToolArgsView view = buildToolArgsView(
         'write_file',
         '{"path":"a.md","content":"abcdef","note":"$longNote"}',

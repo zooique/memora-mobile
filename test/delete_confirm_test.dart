@@ -87,8 +87,10 @@ final class _MemoryStore implements PairingProfileStore {
   @override
   Future<void> save(PairingProfile profile) async {
     _profiles = _profiles
-        .map((PairingProfile item) =>
-            item.phoneFp == profile.phoneFp ? profile : item)
+        .map(
+          (PairingProfile item) =>
+              item.phoneFp == profile.phoneFp ? profile : item,
+        )
         .toList();
   }
 

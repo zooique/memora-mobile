@@ -54,7 +54,11 @@ class _ListenerParentState extends State<_ListenerParent> {
   Widget build(BuildContext context) {
     return MaterialApp(
       home: widget.showDetail
-          ? SessionDetailPage(controller: widget.controller, sid: 's-1', title: '测试会话')
+          ? SessionDetailPage(
+              controller: widget.controller,
+              sid: 's-1',
+              title: '测试会话',
+            )
           : const Scaffold(body: Text('已离开')),
     );
   }
@@ -64,14 +68,20 @@ void main() {
   testWidgets('离开会话详情：closeSession 延后通知，不在树锁定态 setState', (
     WidgetTester tester,
   ) async {
-    final BridgeConnectionController controller = BridgeConnectionController(store: null);
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
 
     // 打开详情
-    await tester.pumpWidget(_ListenerParent(controller: controller, showDetail: true));
+    await tester.pumpWidget(
+      _ListenerParent(controller: controller, showDetail: true),
+    );
     await tester.pump();
 
     // 离开详情：整棵树替换 ⇒ 子页在 finalizeTree 中被 unmount ⇒ 触发 dispose
-    await tester.pumpWidget(_ListenerParent(controller: controller, showDetail: false));
+    await tester.pumpWidget(
+      _ListenerParent(controller: controller, showDetail: false),
+    );
     // 再走一帧，执行延后的 closeSession
     await tester.pump();
 

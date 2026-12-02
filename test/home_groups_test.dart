@@ -14,11 +14,7 @@ import 'package:memora_mobile/src/ui/home_page.dart';
 import 'package:memora_mobile/src/ui/session_groups.dart';
 
 /// 造一条会话摘要（只填分区与展示所需字段）。
-SessionSummary _session(
-  String id, {
-  String? origin,
-  int? pendingConfirmCount,
-}) {
+SessionSummary _session(String id, {String? origin, int? pendingConfirmCount}) {
   return SessionSummary(
     sessionId: id,
     title: '会话 $id',
@@ -47,9 +43,15 @@ void main() {
       ],
       <String>{'h1', 'a1'},
     );
-    expect(groups.hosted.map((SessionSummary s) => s.sessionId), <String>['h1']);
-    expect(groups.archived.map((SessionSummary s) => s.sessionId), <String>['a1']);
-    expect(groups.recent.map((SessionSummary s) => s.sessionId), <String>['r1']);
+    expect(groups.hosted.map((SessionSummary s) => s.sessionId), <String>[
+      'h1',
+    ]);
+    expect(groups.archived.map((SessionSummary s) => s.sessionId), <String>[
+      'a1',
+    ]);
+    expect(groups.recent.map((SessionSummary s) => s.sessionId), <String>[
+      'r1',
+    ]);
     expect(
       groups.recent.length + groups.archived.length + groups.hosted.length,
       3,
@@ -57,9 +59,10 @@ void main() {
     );
   });
 
-  testWidgets('三 tab 互斥切换：默认会话记录，切档才看到该档与角标',
-      (WidgetTester tester) async {
-    final BridgeConnectionController controller = BridgeConnectionController(store: null);
+  testWidgets('三 tab 互斥切换：默认会话记录，切档才看到该档与角标', (WidgetTester tester) async {
+    final BridgeConnectionController controller = BridgeConnectionController(
+      store: null,
+    );
     controller.sessions = <SessionSummary>[
       _session('r1'),
       _session('a1', pendingConfirmCount: 2),

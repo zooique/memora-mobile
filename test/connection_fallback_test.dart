@@ -158,7 +158,10 @@ void main() {
       expect(attempts, <String>['192.168.1.9:41234']);
       // 建连仍受 4 秒约束，hello 等待用独立的批准时限
       expect(bridge.lastConnectTimeout, isNotNull);
-      expect(bridge.lastConnectTimeout!, lessThanOrEqualTo(remoteConnectPhaseTimeout));
+      expect(
+        bridge.lastConnectTimeout!,
+        lessThanOrEqualTo(remoteConnectPhaseTimeout),
+      );
       expect(bridge.lastHelloTimeout, remoteApprovalPhaseTimeout);
       expect(controller.status, BridgeConnectionStatus.failed);
       expect(controller.error, contains('等待配对批准'));
@@ -378,7 +381,10 @@ final class _FakeBridge implements RemoteBridge {
   Stream<WireFrame> get frames => _frames.stream;
 
   @override
-  Future<HelloOkFrame> open({Duration? connectTimeout, Duration? helloTimeout}) async {
+  Future<HelloOkFrame> open({
+    Duration? connectTimeout,
+    Duration? helloTimeout,
+  }) async {
     lastConnectTimeout = connectTimeout;
     lastHelloTimeout = helloTimeout;
     if (openDelay > Duration.zero) {
