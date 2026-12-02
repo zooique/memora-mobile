@@ -134,6 +134,34 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 删除前的二次确认（删除不可逆：档案里是客户端身份材料，删了只能回 PC 重新配对）。
+  ///
+  /// 为什么必须有：真机实测出现过「误触删除 → 连不上」的误会（2026-12-02）。
+  /// 删除没有确认框 = 一次误触就丢身份，且用户无从得知发生了什么。
+  Future<bool> _confirmDeleteProfile(String name) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('删除配对档案？'),
+        content: Text(
+          '将删除「$name」的本地档案。删除后需回 PC 设置页重新生成连接串并导入，'
+          '才能再次连接；此操作不可撤销。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    return confirmed ?? false;
+  }
+
   /// 实跑一次契约解析，把结果写回页面。
   ///
   /// 用最小合法 snapshot 封套（字段形状与主仓 golden fixture 一致）；
@@ -321,7 +349,11 @@ class _SettingsPageState extends State<SettingsPage> {
                             if (action == 'rename') {
                               await _renameProfile(item);
                             } else if (action == 'delete') {
-                              await controller.removeProfile(item.phoneFp);
+                              if (await _confirmDeleteProfile(
+                                _displayName(item),
+                              )) {
+                                await controller.removeProfile(item.phoneFp);
+                              }
                             }
                           },
                           itemBuilder: (BuildContext menuContext) =>
@@ -370,7 +402,17 @@ class _SettingsPageState extends State<SettingsPage> {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: TextButton(
-                        onPressed: busy ? null : () => controller.forgetProfile(),
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final PairingProfile current =
+                                    controller.profile!;
+                                if (await _confirmDeleteProfile(
+                                  _displayName(current),
+                                )) {
+                                  await controller.forgetProfile();
+                                }
+                              },
                         child: const Text('删除此档案'),
                       ),
                     ),
