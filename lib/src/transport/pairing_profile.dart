@@ -321,7 +321,10 @@ final class FilePairingProfileStore implements PairingProfileStore {
       final Object? version = decoded['version'];
       final Object? rawProfiles = decoded['profiles'];
       if (version != 1 || rawProfiles is! List) {
-        return PairingProfileSet.empty;
+        // 结构不认识（版本不符 / 字段缺失）：可能是写盘中断留下的半截文件。
+        // 有旧单档案就回退恢复，没有才按「没有档案」降级——直接空集会让用户
+        // 丢档且毫无感知（症状 = 重开 App 后永远「未导入」）。
+        return await _recoverFromLegacy();
       }
       final List<PairingProfile> profiles = <PairingProfile>[];
       for (final Object? item in rawProfiles) {
@@ -349,8 +352,8 @@ final class FilePairingProfileStore implements PairingProfileStore {
         activeFp: null,
       );
     } on FormatException {
-      // 坏 JSON 与「没有档案」同处理：让用户重新导入，而不是启动即崩
-      return PairingProfileSet.empty;
+      // 坏 JSON：先尝试旧单档案恢复（写盘中断 / 升级残留），没有才按「没有档案」降级
+      return await _recoverFromLegacy();
     } on FileSystemException {
       // 无权限 / 被锁 / 路径异常：同样按「没有档案」降级（启动不该被一份缓存文件拖死）
       return PairingProfileSet.empty;
@@ -488,18 +491,37 @@ final class FilePairingProfileStore implements PairingProfileStore {
     }
   }
 
+  /// 坏档恢复：`profiles.json` 存在但读不懂（结构不认识 / JSON 截断）时的自愈路径。
+  ///
+  /// 有旧单档案就迁移恢复（迁移内部会重写 `profiles.json`，等于覆盖坏档）；
+  /// 没有 legacy 或 legacy 也坏时降级为空集——启动不能被一份缓存文件拖死。
+  Future<PairingProfileSet> _recoverFromLegacy() async {
+    try {
+      return await _migrateLegacy();
+    } on Object {
+      return PairingProfileSet.empty;
+    }
+  }
+
   /// 整集写盘（先建目录再写；结构变更已换文件名，不存在半新半旧读法）。
+  ///
+  /// 原子写：先写同目录临时文件，再 `rename` 覆盖目标。直接覆盖原文件时，
+  /// 若进程在写盘中途被杀（用户「关闭 App」正是杀进程场景），会留下截断的
+  /// JSON，下次启动读到坏档即丢档。`rename` 同分区是原子替换，最坏只留一个
+  /// `.tmp` 垃圾文件，不会污染主档案。
   Future<void> _writeSet(PairingProfileSet set) async {
     await directory.create(recursive: true);
-    await File(
-      _profilesPath,
-    ).writeAsString(jsonEncode(<String, Object?>{
+    final String payload = jsonEncode(<String, Object?>{
       'version': 1,
       'activeFp': set.activeFp,
       'profiles': set.profiles
           .map((PairingProfile item) => item.toJson())
           .toList(growable: false),
-    }), flush: true);
+    });
+    final File temp = File('$_profilesPath.tmp');
+    await temp.writeAsString(payload, flush: true);
+    // 目标已存在时 rename 会替换（Dart File.rename 的约定），同目录保证同分区
+    await temp.rename(_profilesPath);
   }
 }
 

@@ -218,6 +218,7 @@ final class BridgeConnectionController extends ChangeNotifier
     @visibleForTesting
     this.endpointAttemptTimeout = _defaultEndpointAttemptTimeout,
     @visibleForTesting this.endpointTotalBudget = _defaultEndpointTotalBudget,
+    @visibleForTesting this.autoRetryDelay = const Duration(seconds: 2),
   }) : _sessionFactory = sessionFactory ?? _buildBridgeClient;
 
   /// 档案存储（持久化真源）。
@@ -245,6 +246,14 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 且取会话列表也用剩余时限（否则「列表不回」会卡满 15s 帧超时，预算名不副实）。
   @visibleForTesting
   final Duration endpointTotalBudget;
+
+  /// 启动自动重连失败后的重试延迟（只重试一次；测试可缩短为毫秒级）。
+  ///
+  /// 为什么需要：Android 冷启动瞬间 Wi-Fi 可能尚未就绪，首次建连必然失败，
+  /// 而冷启动不会触发 `reconnectIfNeededOnResume`（App 已在 resumed 态）。
+  /// 没有这一拍重试，用户只能手动点「重新连接」。
+  @visibleForTesting
+  final Duration autoRetryDelay;
 
   /// 单端点尝试时限的默认值（生产口径；真源见 `transport/remote_timeouts.dart`）。
   static const Duration _defaultEndpointAttemptTimeout = remoteConnectPhaseTimeout;
@@ -284,6 +293,9 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 生命周期：断线记录 → 重连成功消费（清）→ 用户显式离开（关详情页 /
   /// 切换 / 删除档案）清除——显式离开后不许再自动拉起会话。
   String? _resumeSid;
+
+  /// 启动自动重连的一次性重试定时器（null = 无待触发重试；dispose 时必须取消）。
+  Timer? _autoRetryTimer;
 
   /// 全部已保存档案（导入顺序；与 [profile] 同批刷新，UI 列表直接读它）。
   ///
@@ -442,7 +454,22 @@ final class BridgeConnectionController extends ChangeNotifier
     profile = set.active;
     if (profile == null) return;
     _notify();
-    if (autoConnect) await reconnect();
+    if (autoConnect) {
+      await reconnect();
+      // 冷启动瞬间 Android 的 Wi-Fi 可能还没就绪：首次失败后安排一次延迟重试。
+      // 只重试一次（不无限循环）；用户切后台再回来仍由 reconnectIfNeededOnResume 兜底。
+      if (status == BridgeConnectionStatus.failed) _scheduleAutoRetry();
+    }
+  }
+
+  /// 安排一次启动重连重试（幂等：已有待触发重试时不叠加）。
+  void _scheduleAutoRetry() {
+    if (_autoRetryTimer != null) return;
+    _autoRetryTimer = Timer(autoRetryDelay, () {
+      _autoRetryTimer = null;
+      if (_disposed) return;
+      unawaited(reconnect());
+    });
   }
 
   /// 导入配对连接串并立即连接（首次授权走这里）。
@@ -1029,6 +1056,8 @@ final class BridgeConnectionController extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _autoRetryTimer?.cancel();
+    _autoRetryTimer = null;
     _namingProbe.dispose();
     unawaited(_closeClient());
     super.dispose();
