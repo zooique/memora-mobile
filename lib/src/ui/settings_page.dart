@@ -87,6 +87,11 @@ class _SettingsPageState extends State<SettingsPage> {
       _linkController.text.trim(),
       label: label,
     );
+    // 导入成功才清空连接串：串里含客户端私钥材料，不该长期留在输入框里；
+    // 失败保留原文——用户可以直接改一处重试，不用重新复制。
+    if (widget.controller.status == BridgeConnectionStatus.connected) {
+      _linkController.clear();
+    }
     // 备注名是一次性输入：导入后清空，避免下一台 PC 误用上一台的名字
     if (label.isNotEmpty) _labelController.clear();
   }
@@ -362,9 +367,12 @@ class _SettingsPageState extends State<SettingsPage> {
                                   value: 'rename',
                                   child: Text('重命名'),
                                 ),
-                                const PopupMenuItem<String>(
+                                PopupMenuItem<String>(
                                   value: 'delete',
-                                  child: Text('删除'),
+                                  child: Text(
+                                    '删除',
+                                    style: TextStyle(color: colors.error),
+                                  ),
                                 ),
                               ],
                         ),
@@ -402,6 +410,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     Align(
                       alignment: Alignment.centerLeft,
                       child: TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: colors.error,
+                        ),
                         onPressed: busy
                             ? null
                             : () async {

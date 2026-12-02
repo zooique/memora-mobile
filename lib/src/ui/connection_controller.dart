@@ -1231,6 +1231,10 @@ final class BridgeConnectionController extends ChangeNotifier
   Future<void> _persistProfile(PairingProfile promoted) async {
     final PairingProfileStore? profileStore = store;
     if (profileStore == null) return;
+    // 写盘前档案可能已被切换 / 删除（用户在「已连接」后立刻操作设置页）：
+    // 只在该指纹仍是当前激活档案时写顺序，避免把旧档案的端点顺序覆盖到新状态上，
+    // 也避免 save 与 remove 交错把已删除的档案写回（自然生长的最小守卫，不引入写队列）。
+    if (profile?.phoneFp != promoted.phoneFp) return;
     try {
       await profileStore.save(promoted);
     } on Object {
