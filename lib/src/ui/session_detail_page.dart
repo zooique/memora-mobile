@@ -309,10 +309,11 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   ///
   /// 运行中有文本走 `interject`：语义是**补充到当前轮**，不是排队等收场后另开一轮。
   ///
-  /// PC 默认档已改成「运行中回车 = 宿主会话级排队，收场后自动开新轮」，但那条队列
-  /// 目前只接 PC 的 `input` / `queued_input` 通道；远程桥的 `send` 在 running 相位
-  /// 仍直接回 `busy`，手机没有读取或操作该队列的帧。因此这里**不能**把 interject
-  /// 改名成 send，也不能在手机本地另排一份（两份队列会对同一条文本重复发轮）。
+  /// PC 默认档的「运行中回车」进入宿主下一轮排队队列，收场后自动开新轮；远程 `send`
+  /// 在 running 相位仍回 `busy`。手机已有该队列的读面、单条撤回与清空
+  /// （`queuedInputs` / `QueueDeltaFrame` / `remove_pending_item` / `clear_pending_queue`），
+  /// 但没有向它追加条目的入队帧。因此这里**不能**把 interject 改名成 send，
+  /// 也不能在手机本地另排一份（两份队列会对同一条文本重复发轮）。
   /// 其余可新轮的相位仍走普通 `send`；空文本在运行中由停止键占位，不会落到这里。
   Future<void> _send() async {
     if (_isDraft) {

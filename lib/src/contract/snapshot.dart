@@ -46,7 +46,8 @@ final class SnapshotFrame extends WireFrame {
   /// 会话定址（方案 §6.1：所有业务帧必带）。
   final String sid;
 
-  /// 每会话单调递增；`0` 表示快照（§6.1 / §6.7）。当前桥只发快照，恒为 0。
+  /// 事件流水位：快照恒为 `0`，增量从 `1` 起，由宿主按「设备 × 会话」分配。
+  /// 重订阅或快照重建会重置流状态，因此不是全会话单调递增（§6.1 / §6.7）。
   final int seq;
 
   /// `TurnState` 原始对象（宿主 `protocol.ts` 的唯一相位形态）。
@@ -155,7 +156,7 @@ final class ConfirmAttentionFrame extends WireFrame {
 ///
 /// 字段真源：宿主 `remoteBridgeProtocol.buildStatusDeltaFrame`（唯一构造点）——
 /// `p` 只带 `{ kind:'status', state:TurnState }`，`state.phase` 是相位字符串。
-/// 另两类富 `delta.kind` 见 `rich_delta.dart`；不在三类联合内的 kind 由 [_parseDelta] 透传。
+/// 其余已消费的 `delta.kind` 见 `rich_delta.dart`；未消费的 kind（如 `draft`）由 [_parseDelta] 透传。
 final class StatusDeltaFrame extends WireFrame {
   const StatusDeltaFrame({
     required this.sid,
@@ -181,7 +182,7 @@ final class StatusDeltaFrame extends WireFrame {
   /// 会话定址。
   final String sid;
 
-  /// 增量序号（快照恒 0，增量从 1 起，按设备独立递增）。
+  /// 增量序号（快照恒 0，增量从 1 起，按「设备 × 会话」分配；重订阅 / 快照重建会归零）。
   final int seq;
 
   /// `TurnState` 原始对象（与快照同一相位形态）。

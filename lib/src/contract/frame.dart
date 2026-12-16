@@ -4,14 +4,14 @@
 ///   ① 宿主实现：`hosts/memora-vscode/src/extension/host/remote/remoteBridge.ts`
 ///      的帧构造与 `remoteBridgeProtocol.ts` 的封套类型；
 ///   ② 方案 `docs/方案-手机远程控制-20261110.md` §6（27 条封套 / 错误码 / 层级约定）。
-/// 本文件消费：`evt(kind=snapshot)`、`evt(kind=delta)` 三类
-/// （`status` / `append_text` / `process_event`）、`err`、`attention(kind=confirm)`
+/// 本文件消费：`evt(kind=snapshot)`、`evt(kind=delta)` 五类
+/// （`status` / `append_text` / `process_event` / `user_message` / `queue`）、`err`、`attention(kind=confirm)`
 /// （M3 审批提醒，取 `requestId` 供回执定址）、`resume_ok`（水位可补）、
 /// `reset_required`（水位不可补，须重拉快照）、`hello_ok`、`session_list_ok`
 /// 与 `session_created`（握手、会话列表与手机直接新建，见 `handshake.dart`）、
 /// `role_list_ok`（新建前选角色包）与 `fs_list_ok` / `fs_read_ok`（工作区文件，见 `fs.dart`）。
 /// 其余封套一律解析成 [UnknownFrame] 透传——不猜字段、不静默丢弃。
-/// 三类 `delta.p.kind` 的载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
+/// 已消费的 `delta.p.kind` 载荷字段以主仓 §6.4.1 判别联合与宿主唯一构造点为真源：
 /// `process_event` 只校验 `ProcessEvent` 各变体共有的四字段，具体 `type` 载荷原样透传，
 /// 不复制内核判别联合。字段级契约由主仓 golden fixture 锁定；本仓不复制 `protocol.ts`。
 library;
@@ -33,7 +33,7 @@ sealed class WireFrame {
   const WireFrame();
 }
 
-/// 本切片不认识的封套（含 `evt.kind != snapshot`、`delta.p.kind` 不在三类联合内）。
+/// 本切片不认识的封套（含 `evt.kind != snapshot`、未消费的 `delta.p.kind`，例如 `draft`）。
 ///
 /// 保留原始 `t` 与整帧，供后续切片接入；这里不塞任何「猜测字段」。
 final class UnknownFrame extends WireFrame {
