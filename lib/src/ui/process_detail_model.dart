@@ -51,6 +51,28 @@ Map<String, Object?> _payloadOf(Object? event) {
   return (text: '${value.substring(0, limit)}…', truncated: true);
 }
 
+/// 本轮证据中明确标记为「搜索失败」的 `web_search_result` 条数。
+///
+/// 唯一判据 = 证据载荷 `degraded == true`（内核 `WebSearchExecInfo` /
+/// `RoundEvidenceEvent` 同名字段）。失败记录不是搜索结果，故此时 `count` 已为 0；
+/// **不能**把 `count == 0` 当失败：那也可能是真零命中，两者结论相反。
+/// 旧轮没有该字段 = 未标记，返回 0，不按标题或摘要文案猜测。
+int degradedWebSearchCount(Object? rawEvidence) {
+  if (rawEvidence is! List<Object?>) return 0;
+  int count = 0;
+  for (final Object? item in rawEvidence) {
+    if (item is! Map<String, Object?> ||
+        item['type'] != 'web_search_result') {
+      continue;
+    }
+    final Object? payload = item['payload'];
+    if (payload is Map<String, Object?> && payload['degraded'] == true) {
+      count++;
+    }
+  }
+  return count;
+}
+
 /// 工具结果按 `toolCallId` 建索引（`tool_start` 靠它配对状态与摘要）。
 Map<String, Map<String, Object?>> toolResultsById(List<Object?> events) {
   final Map<String, Map<String, Object?>> index =

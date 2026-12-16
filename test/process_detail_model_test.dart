@@ -94,6 +94,34 @@ void main() {
     });
   });
 
+  group('degradedWebSearchCount', () {
+    test('只认 web_search_result 证据的 degraded=true，不把零命中当失败', () {
+      expect(degradedWebSearchCount(null), 0);
+      expect(
+        degradedWebSearchCount(<Object?>[
+          <String, Object?>{
+            'type': 'web_search_result',
+            'payload': <String, Object?>{'count': 0, 'titles': <Object?>[]},
+          },
+          <String, Object?>{
+            'type': 'web_search_result',
+            'payload': <String, Object?>{
+              'count': 0,
+              'titles': <Object?>[],
+              'degraded': true,
+            },
+          },
+          <String, Object?>{
+            'type': 'output_truncated',
+            'payload': <String, Object?>{'degraded': true},
+          },
+          'bad-item',
+        ]),
+        1,
+      );
+    });
+  });
+
   group('buildToolArgsView', () {
     test('run_command 命令原文单独留出，参数表不重复 command', () {
       final ToolArgsView view = buildToolArgsView(

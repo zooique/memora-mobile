@@ -30,7 +30,9 @@ void main() {
   //    （`state` 是 TurnState 对象、无 activity、pendingQueue 是字符串数组）
   const snapshotJson =
       '{"t":"evt","ch":"events","sid":"20261110-abc","seq":0,"kind":"snapshot",'
-      '"p":{"rounds":[{"roundId":"r1"}],"state":{"phase":"running","roundId":"r1"},'
+      '"p":{"rounds":[{"roundId":"r1","status":"complete","evidence":['
+      '{"type":"output_truncated","payload":{"contentChars":12}}]}],'
+      '"state":{"phase":"running","roundId":"r1"},'
       '"pendingQueue":["q-1"]}}';
   final snapshot = parseFrame(snapshotJson);
   _check('snapshot 解析为 SnapshotFrame', snapshot is SnapshotFrame);
@@ -42,6 +44,15 @@ void main() {
     _check(
       'rounds 原样保留',
       snapshot.rounds.length == 1 && snapshot.rounds.first['roundId'] == 'r1',
+    );
+    // evidence 是轮内原始 JSON：解析层不得剥字段，展示层才有 output_truncated 可判。
+    final Object? evidence = snapshot.rounds.first['evidence'];
+    _check(
+      'round.evidence 原样保留',
+      evidence is List<Object?> &&
+          evidence.single is Map<String, Object?> &&
+          (evidence.single as Map<String, Object?>)['type'] ==
+              'output_truncated',
     );
     _check('pendingQueue 字符串数组', snapshot.pendingQueue.length == 1 && snapshot.pendingQueue.first == 'q-1');
   }

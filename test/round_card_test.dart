@@ -24,6 +24,7 @@ Map<String, Object?> _round({
   Object? changedFiles,
   Object? assistantLog,
   Object? truncated,
+  Object? evidence,
   String? userName,
 }) {
   return <String, Object?>{
@@ -40,6 +41,7 @@ Map<String, Object?> _round({
     if (changedFiles != null) 'changedFiles': changedFiles,
     if (assistantLog != null) 'assistantLog': assistantLog,
     if (truncated != null) 'truncated': truncated,
+    if (evidence != null) 'evidence': evidence,
     'processEvents': <Object?>[
       if (metaRole != null)
         <String, Object?>{
@@ -528,6 +530,133 @@ void main() {
     // 未裁剪（字段缺省）不提示——不拿假信号吓人
     await tester.pumpWidget(_host(_round(assistantText: '回答正文')));
     expect(find.textContaining('手机端未显示'), findsNothing);
+  });
+
+  testWidgets('output_truncated 证据明示「模型没写完」，不与快照裁剪混为一谈', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '汇报只写了一半',
+          status: 'complete',
+          evidence: <Object?>[
+            <String, Object?>{
+              'type': 'web_search_result',
+              'payload': <String, Object?>{'count': 0},
+            },
+            <String, Object?>{
+              'type': 'output_truncated',
+              'payload': <String, Object?>{'contentChars': 8},
+            },
+          ],
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-output-truncated')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('模型输出上限截断'), findsOneWidget);
+    // 没有远程快照裁剪计数时，不得顺手显示「手机端未显示…」。
+    expect(find.textContaining('手机端未显示'), findsNothing);
+
+    // 只有其他证据的旧轮不提示：不能按正文短或 status=complete 猜。
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '汇报只写了一半',
+          status: 'complete',
+          evidence: <Object?>[
+            <String, Object?>{'type': 'empty_response'},
+          ],
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-output-truncated')),
+      findsNothing,
+    );
+  });
+
+  test('output_truncated 判据只认证据类型，坏数据不拖垮整轮', () {
+    expect(hasOutputTruncatedEvidence(null), isFalse);
+    expect(hasOutputTruncatedEvidence('output_truncated'), isFalse);
+    expect(
+      hasOutputTruncatedEvidence(<Object?>[
+        null,
+        42,
+        <String, Object?>{'type': 'other'},
+        <String, Object?>{'type': 'output_truncated'},
+      ]),
+      isTrue,
+    );
+  });
+
+  testWidgets('搜索失败证据从 round.evidence 接到过程区，零命中不误报',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '我查一下',
+          evidence: <Object?>[
+            <String, Object?>{
+              'type': 'web_search_result',
+              'payload': <String, Object?>{
+                'count': 0,
+                'titles': <Object?>[],
+                'degraded': true,
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    // 先展开过程时间线（证据警告在展开区）；测试桩里的 thinking 不参与摘要计数，
+    // 所以不点摘要文案，直接点该组件的第一个展开开关。
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(ProcessTimeline),
+            matching: find.byType(InkWell),
+          )
+          .first,
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('process-search-degraded')),
+      findsOneWidget,
+    );
+
+    // 先卸载，重置 ProcessTimeline 的展开状态，避免第二次点击变成「收起」。
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '确实没有',
+          evidence: <Object?>[
+            <String, Object?>{
+              'type': 'web_search_result',
+              'payload': <String, Object?>{
+                'count': 0,
+                'titles': <Object?>[],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(ProcessTimeline),
+            matching: find.byType(InkWell),
+          )
+          .first,
+    );
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('process-search-degraded')),
+      findsNothing,
+    );
   });
 
   testWidgets('暂停-续跑的前序回答一起渲染，整链复制含全部段', (WidgetTester tester) async {

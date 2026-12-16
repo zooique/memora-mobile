@@ -52,9 +52,11 @@ String describeRemoteCode(String code, String? message) {
       if (detail != null) return detail;
       return '这台设备没有这个权限（PC 上可改为「可发送」）。';
     case 'busy':
-      return 'PC 上这个会话正在生成或等待审批，稍后再发。';
+      // 普通 send 的拒绝（运行中 / 审批态都不允许新开轮）。审批态输入框走 interject，
+      // 只有相位刚变化导致分流过期时才可能在这看到它，故不再笼统让用户「稍后再发」。
+      return 'PC 上这个会话正在处理当前轮次，不能另开一轮；请等待收场后再发送。';
     case 'stale_phase':
-      return '会话状态刚变化，请在 PC 处理当前审批后再试。';
+      return '会话状态刚变化，请按最新状态重试；若有审批或提问，请先处理对应卡片。';
     case 'not_running':
       // 宿主 `routeInterjectCommand` 的执行期竞态码：相位判 running 后本轮刚收场。
       // 不自动改发 `send`（那会新开一轮），让用户确认后重新输入。
@@ -155,13 +157,20 @@ final class SessionView {
   /// 最近一次该会话的错误提示（可上屏；成功发送后清空）。
   String? error;
 
-  /// 是否正在生成（决定输入框可用性与「生成中」占位）。
+  /// 是否正在生成（决定「生成中」占位与停止键）。
   bool get isRunning => phase == 'running';
 
-  /// 是否有待回答提问（此时宿主等待作答，输入框应禁用）。
+  /// 是否可以把文本补充到当前轮（远程 `interject` 相位表的手机镜像）。
+  ///
+  /// `confirm-pending` 仍属于同一轮：此时 loop 停在工具审批点，插话进入内核队列，
+  /// 等审批通过后消费，**不会绕过审批**。因此不能把「有待裁决审批」误当成禁止输入；
+  /// 普通 `send` 仍会被宿主以 `busy` 拒绝，调用方必须改走 `interject`。
+  bool get canInterject => isRunning || isConfirmPending;
+
+  /// 是否有待回答提问（此时宿主等待按题作答，普通文本不是合法答案，输入框应禁用）。
   bool get hasQuestions => questions.isNotEmpty;
 
-  /// 是否有待裁决审批（此时宿主拒绝 send，输入框也应禁用）。
+  /// 是否有待裁决审批（审批卡仍需单独处理，但不禁止排队补充到当前轮）。
   bool get isConfirmPending =>
       phase == 'confirm-pending' || attention.isNotEmpty;
 }

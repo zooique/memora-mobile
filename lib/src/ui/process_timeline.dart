@@ -18,10 +18,21 @@ import 'process_detail_model.dart';
 /// 过程时间线（一轮一个实例）。
 class ProcessTimeline extends StatefulWidget {
   /// 构造过程时间线。
-  const ProcessTimeline({super.key, required this.events});
+  const ProcessTimeline({
+    super.key,
+    required this.events,
+    this.degradedSearchCount = 0,
+  });
 
   /// 该轮的过程事件（内核 `ProcessEvent` 原始对象列表）。
   final List<Object?> events;
+
+  /// 该轮证据中明确失败的网络搜索次数（来自 `round.evidence.degraded`）。
+  ///
+  /// 证据与过程事件是两条数据轨：`tool_result` 仍可能是 `ok=true`（内核把降级行
+  /// 交给模型继续处理），所以这里只显示「搜索失败、未产生结果」的事实，不改工具
+  /// 状态、不计入执行失败数。缺省 0 = 旧轮无证据，不显示警告。
+  final int degradedSearchCount;
 
   @override
   State<ProcessTimeline> createState() => _ProcessTimelineState();
@@ -293,6 +304,33 @@ class _ProcessTimelineState extends State<ProcessTimeline> {
                 children: <Widget>[
                   ..._planItemRows(colors),
                   ..._detailRows(colors),
+                  if (widget.degradedSearchCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Icon(
+                            Icons.wifi_off_outlined,
+                            size: 14,
+                            color: colors.tertiary,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              widget.degradedSearchCount == 1
+                                  ? '1 次网络搜索失败，未产生搜索结果'
+                                  : '${widget.degradedSearchCount} 次网络搜索失败，未产生搜索结果',
+                              key: const ValueKey<String>(
+                                'process-search-degraded',
+                              ),
+                              style: Theme.of(context).textTheme.bodySmall
+                                  ?.copyWith(color: colors.tertiary),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),

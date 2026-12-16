@@ -194,6 +194,30 @@ void main() {
       expect(find.byKey(_sendKey), findsOneWidget);
     });
 
+    testWidgets('审批等待态允许补充：输入可编辑，有文本走 interject 而非 send',
+        (WidgetTester tester) async {
+      final _InterjectBridge bridge = _InterjectBridge(phase: 'confirm-pending');
+      await _boot(tester, bridge, 'work-1');
+
+      final TextField field = tester.widget<TextField>(find.byType(TextField));
+      expect(field.enabled, isTrue);
+      expect(find.textContaining('审批后随本轮处理'), findsOneWidget);
+      // 该相没有可停的彻底出口，空文本只保留禁用发送位，不冒充停止。
+      expect(find.byKey(_stopKey), findsNothing);
+      expect(
+        tester.widget<IconButton>(find.byKey(_sendKey)).onPressed,
+        isNull,
+      );
+
+      await _sendText(tester, bridge, '先别删，换个方式');
+
+      expect(bridge.sent, hasLength(1));
+      final Map<String, Object?> sent =
+          jsonDecode(bridge.sent.single) as Map<String, Object?>;
+      expect(sent['kind'], 'interject');
+      expect(sent['p'], <String, Object?>{'text': '先别删，换个方式'});
+    });
+
     testWidgets('非运行态（idle）有文本仍走普通 send', (WidgetTester tester) async {
       final _InterjectBridge bridge = _InterjectBridge(phase: 'idle');
       await _boot(tester, bridge, 'work-1');

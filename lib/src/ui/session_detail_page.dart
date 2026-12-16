@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'process_detail_model.dart';
 import 'process_timeline.dart';
 import 'package:memora_mobile/memora_mobile.dart';
 
@@ -277,18 +278,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   /// 是否允许输入 / 选择附件（同一判据，避免输入条与弹窗各判一份）。
   ///
   /// 草稿页没有视图，可发条件只看连接与建会话是否在途；
-  /// 真实会话仍要等视图载入，且待审批 / 待回答时不放开——这两相没有可插话的轮次
-  /// （宿主 `interject` 虽放行 `confirm-pending`，但审批卡未处理时输入会绕过审批语义）。
+  /// 真实会话仍要等视图载入，ask 等待态不放开普通文本（只能走提问卡逐题作答）。
   ///
-  /// `running` 不再整体禁用：宿主已接入 `cmd.kind:'interject'`（`routeInterjectCommand`
-  /// → 运行控制域插话执行面）。运行中有文本 = 插话排队、空文本 = 工作会话停止，
-  /// 与 PC「空输入=停止、有输入=插话」一致。附件在运行中仍禁用：插话只承载文本，
-  /// 带着图片发送会造出「图已随插话投递」的假象。
+  /// `running` / `confirm-pending` 都允许文本补充：远程 `interject` 真值表放行这两相，
+  /// 审批期的补充进内核队列、审批后消费，不替代上方审批卡。只有 ask 等待态锁住普通
+  /// 输入（必须逐题作答）。附件在插话态仍禁用：该通道只承载文本，带着图片发送会造出
+  /// 「图已随插话投递」的假象。
   bool _canSend(bool connected, SessionView? view) =>
       connected &&
       !_creating &&
-      (_isDraft ||
-          (view != null && !view.isConfirmPending && !view.hasQuestions));
+      (_isDraft || (view != null && !view.hasQuestions));
 
   /// 写入引用快照（单槽：再引用覆盖，空串不建立快照）。
   ///
@@ -308,8 +307,13 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
 
   /// 发送提示词：成功才清空输入框（失败保留内容，用户不必重打）。
   ///
-  /// 相位分流与 PC 输入语义一致：运行中有文本走 `interject`（排队不新开轮），
-  /// 其余相位仍走普通 `send`。空文本在运行中由停止键占位，不会落到这里。
+  /// 运行中有文本走 `interject`：语义是**补充到当前轮**，不是排队等收场后另开一轮。
+  ///
+  /// PC 默认档已改成「运行中回车 = 宿主会话级排队，收场后自动开新轮」，但那条队列
+  /// 目前只接 PC 的 `input` / `queued_input` 通道；远程桥的 `send` 在 running 相位
+  /// 仍直接回 `busy`，手机没有读取或操作该队列的帧。因此这里**不能**把 interject
+  /// 改名成 send，也不能在手机本地另排一份（两份队列会对同一条文本重复发轮）。
+  /// 其余可新轮的相位仍走普通 `send`；空文本在运行中由停止键占位，不会落到这里。
   Future<void> _send() async {
     if (_isDraft) {
       await _createAndSend();
@@ -319,7 +323,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     // sendPrompt 读的是控制器单槽 activeView，绕过本页守卫就会发到别人的 sid。
     final SessionView? view = _sessionView();
     if (view == null) return;
-    if (view.isRunning) {
+    if (view.canInterject) {
       await _interject();
       return;
     }
@@ -338,8 +342,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     _scrollToBottom();
   }
 
-  /// 运行中插话：只把 `cmd{kind:'interject'}` 交给宿主，不做乐观插入。
+  /// 补充到当前轮：只把 `cmd{kind:'interject'}` 交给宿主，不做乐观插入。
   ///
+  /// 适用相位由 [SessionView.canInterject] 给出（running / confirm-pending）。
   /// 文本是否落盘 / 是否排队由宿主决定（内核 `pendingInterjections` 是唯一队列真源），
   /// 界面等后续相位 / 快照帧。图片不随插话发送（宿主插话面只收文本），留在待发列表。
   Future<void> _interject() async {
@@ -795,26 +800,26 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 (BuildContext context, TextEditingValue value, Widget? child) {
                   final bool hasText = value.text.trim().isNotEmpty;
                   final bool composerEnabled = _canSend(connected, view);
-                  final bool running = view?.isRunning ?? false;
-                  // 运行中：有文本 = 插话发送；空文本 = 工作会话停止。
-                  // 宝会话没有停止键（宿主 assistant 形态只有发送语义），空文本时
-                  // 保留发送位并禁用，不冒充停止。
+                  final bool interjecting = view?.canInterject ?? false;
+                  // 可补充到当前轮时：有文本 = 插话发送；空文本 = 工作会话停止。
+                  // 审批相位本就不显示停止键（见 isStoppablePhase），空文本保留发送位并禁用。
+                  // 宝会话没有停止键（宿主 assistant 形态只有发送语义），同样保留禁用发送位。
                   final bool showStop =
                       !isAssistantSession &&
                       isStoppablePhase(view?.phase) &&
-                      !(running && hasText);
+                      !(interjecting && hasText);
                   return _InputBar(
                     controller: _input,
-                    // 输入框在运行中不再整体禁用；运行中「能不能发」由 sendEnabled 单独判
+                    // 输入框在插话态不再整体禁用；「能不能发」由 sendEnabled 单独判
                     enabled: composerEnabled,
-                    sendEnabled: composerEnabled && (!running || hasText),
+                    sendEnabled: composerEnabled && (!interjecting || hasText),
                     hint: _inputHint(view, connected),
                     onSend: _send,
                     canStop: showStop,
                     stopping: _stopping,
                     onStop: _stop,
-                    // 插话只承载文本：运行中不给附件入口，避免图片被静默留下
-                    onPick: composerEnabled && !running ? _onPick : null,
+                    // 插话只承载文本：该态不给附件入口，避免图片被静默留下
+                    onPick: composerEnabled && !interjecting ? _onPick : null,
                     pendingImages: _pendingImages,
                     quotedText: _quoteText,
                     onRemoveQuote: _clearQuote,
@@ -840,9 +845,9 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (_creating) return '正在创建会话…';
     if (_isDraft) return '发送第一条消息后，才会在 PC 上创建会话';
     if (view == null) return '正在载入会话…';
-    if (view.isConfirmPending) return '等待审批：请先处理上方审批卡';
     if (view.hasQuestions) return '等待回答：请先处理上方提问';
-    if (view.isRunning) return '生成中：发送即插话排队';
+    if (view.isConfirmPending) return '等待审批：可发送补充，审批后随本轮处理';
+    if (view.isRunning) return '生成中：发送即补充到本轮';
     return '输入提示词，发送后由 PC 执行';
   }
 }
@@ -1292,6 +1297,22 @@ List<String> _assistantSegments(Object? raw) {
   return (processEvents: droppedEvents, assistantLog: droppedLog);
 }
 
+/// 本轮正文是否被模型输出预算截断。
+///
+/// 唯一判据 = 内核落盘证据 `evidence` 中的 `output_truncated`（宿主
+/// `replyTruncation.isTruncatedReply` 同口径）。不能按正文长短猜测：短回答也可能
+/// 是正常结束，且截断轮仍以 `complete` 收场，只看 `status` 会把半截汇报当成完整交付。
+/// 旧轮 / 缺字段 = 未标记，保持原渲染，不反推成「当时没有截断」。
+bool hasOutputTruncatedEvidence(Object? rawEvidence) {
+  if (rawEvidence is! List<Object?>) return false;
+  for (final Object? item in rawEvidence) {
+    if (item is Map<String, Object?> && item['type'] == 'output_truncated') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// 截断提示文案：说清「没显示多少」，不冒充看到了全部。
 String _truncatedText(({int processEvents, int assistantLog}) counts) {
   final List<String> parts = <String>[
@@ -1448,6 +1469,12 @@ class RoundCard extends StatelessWidget {
     final ({int processEvents, int assistantLog})? truncated = _truncatedCounts(
       round['truncated'],
     );
+    // 输出预算截断与「手机端裁剪了多少过程」是两件事：前者是模型没写完，必须明示；
+    // 后者只是远程快照为控帧大小少发了早期明细。两者可同时出现，不能合并成一句。
+    final bool outputTruncated = hasOutputTruncatedEvidence(round['evidence']);
+    // 搜索失败与「零命中」靠证据载荷的 degraded 区分；只用于过程区事实提示，
+    // 不改工具执行的 ok / 失败计数（那是内核 outcome 的语义，不能由展示层重判）。
+    final int degradedSearchCount = degradedWebSearchCount(round['evidence']);
     final bool running = round['status'] == 'running';
     // 每轮文件改动清单：宿主落盘快照（主根相对 POSIX）。缺省 / 非数组 / 坏条目一律跳过——
     // 展示字段的问题不拒整帧（与提问解析同一宽容口径）。仅已收场轮显示，运行中不闪。
@@ -1570,8 +1597,12 @@ class RoundCard extends StatelessWidget {
           const SizedBox(height: 6),
           // 过程时间线只在工作会话显形（PC 助手形态整段 CSS 隐藏：发送即脱手，过程不上屏）。
           // 生成中时正文还没到，过程是唯一「它在干活」的证据——但这条只对 self 成立。
-          if (!isAssistant && processEvents.isNotEmpty)
-            ProcessTimeline(events: processEvents),
+          if (!isAssistant &&
+              (processEvents.isNotEmpty || degradedSearchCount > 0))
+            ProcessTimeline(
+              events: processEvents,
+              degradedSearchCount: degradedSearchCount,
+            ),
           if (assistantSegments.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
             // 助手正文走 Markdown 渲染（对齐 PC webview）：粗体 / 列表 / 代码块不再裸着显示
@@ -1634,6 +1665,31 @@ class RoundCard extends StatelessWidget {
               ),
           ] else if (running)
             Text('生成中…', style: TextStyle(color: colors.outline)),
+          if (outputTruncated) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: colors.error,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '本轮回复被模型输出上限截断，内容不完整；'
+                    '可调大输出上限后重试。',
+                    key: const ValueKey<String>('round-output-truncated'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (truncated != null) ...<Widget>[
             const SizedBox(height: 4),
             Text(

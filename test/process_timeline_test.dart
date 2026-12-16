@@ -107,6 +107,41 @@ void main() {
     expect(find.textContaining('失败'), findsNothing);
   });
 
+  testWidgets('搜索失败证据在明细里明示，但不改工具成功 / 失败计数',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProcessTimeline(
+            events: <Object?>[
+              ev('tool_start', 1, <String, Object?>{
+                'toolCallId': 'c1',
+                'name': 'web_search',
+              }),
+              ev('tool_result', 2, <String, Object?>{
+                'toolCallId': 'c1',
+                'ok': true,
+                'summary': '网络搜索暂不可用',
+              }),
+            ],
+            degradedSearchCount: 1,
+          ),
+        ),
+      ),
+    );
+    // 证据警告在展开后的过程区；摘要仍只有一次工具，不得凭空多算失败。
+    expect(find.textContaining('失败'), findsNothing);
+    await tester.tap(find.textContaining('工具 1 次'));
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey<String>('process-search-degraded')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('未产生搜索结果'), findsOneWidget);
+    expect(find.textContaining('[成功]'), findsOneWidget);
+    expect(find.textContaining('1 失败'), findsNothing);
+  });
+
   testWidgets('只有 narrate 时如实报事件条数，不显示 0 条', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
