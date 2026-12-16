@@ -123,7 +123,7 @@ WireFrame parseFrame(String rawJson) {
   }
 }
 
-/// 解析 `evt(kind=delta)`：消费 §6.4.1 三类判别联合 + §6.4.2 用户气泡，其余 kind 透传。
+/// 解析 `evt(kind=delta)`：消费 §6.4.1 判别联合 + §6.4.2 用户气泡 + 队列整份替换，其余 kind 透传。
 ///
 /// `p.kind` 缺失即契约违规（宿主各构造点恒带）——
 /// 不能因为「本切片不消费某个 kind」就把缺 kind 的坏帧静默当未知放过。
@@ -142,6 +142,8 @@ WireFrame _parseDelta(Map<String, Object?> envelope) {
       return ProcessEventDeltaFrame.fromEnvelope(envelope);
     case 'user_message':
       return UserMessageDeltaFrame.fromEnvelope(envelope);
+    case 'queue':
+      return QueueDeltaFrame.fromEnvelope(envelope);
     default:
       return UnknownFrame(type: 'evt', raw: envelope);
   }

@@ -171,6 +171,8 @@ final class _StubBridge implements RemoteBridge {
       state: const <String, Object?>{'phase': 'idle'},
       phase: 'idle',
       pendingQueue: const <String>[],
+      // 排队读面（S3）：缺键 = 空队列；与 pendingQueue 同款必填，构造点显式给空
+      queuedInputs: const <QueuedInputItem>[],
       rounds: const <Map<String, Object?>>[],
       questions: const <PendingQuestion>[],
     );

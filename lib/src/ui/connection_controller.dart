@@ -90,6 +90,14 @@ const String stopNoSessionNotice = '本窗口没有这个会话在运行';
 /// `confirm-pending`）；沿用通用的「去 PC 处理审批」会误导用户去改无关的审批。
 const String interjectStalePhaseNotice = '当前相位不允许插话，请稍后再试。';
 
+/// 队列编辑（撤回 / 清空）被宿主回 `stale_phase` 时的专用文案。
+///
+/// 队列命令的 `stale_phase` 只有一个来源：**位置越界**（宿主 `routeQueueEdit` 把
+/// 越界 index 映射成 `stale_phase`）。它表达的是「你看到的队列已经变了」，
+/// 不是「现在不能操作」——所以文案必须指向「刷新」，且随后必须重拉快照；
+/// 复用插话那句会让用户以为等一会儿再点就行，实际重发同一帧只会再越界一次。
+const String queueStalePhaseNotice = '队列已经变了，正在刷新…';
+
 /// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
 ///
 /// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
@@ -133,8 +141,10 @@ final class SessionView {
     required this.rounds,
     List<ConfirmAttentionFrame>? attention,
     List<PendingQuestion>? questions,
+    List<QueuedInputItem>? queuedInputs,
   }) : attention = attention ?? <ConfirmAttentionFrame>[],
-       questions = questions ?? <PendingQuestion>[];
+       questions = questions ?? <PendingQuestion>[],
+       queuedInputs = queuedInputs ?? <QueuedInputItem>[];
 
   /// 会话定址。
   final String sid;
@@ -153,6 +163,17 @@ final class SessionView {
   /// 与审批不同，提问**没有独立的下行帧**：它随 `TurnState.waiting` 一起到达，
   /// 作答后由宿主的下一帧（相位离开 waiting）清空——本端不做「点完即清」。
   List<PendingQuestion> questions;
+
+  /// 宿主待发送队列投影（`{ id, text }` 逐条；**顺序即撤回下标序**）。
+  ///
+  /// 两条写口、同一语义（整份替换）：
+  ///   - 快照：缺键 = 空队列（清空正是这么表达的，不能沿用旧值）；
+  ///   - `delta.p.kind:'queue'`：`items` 即完整队列，空数组也要覆盖。
+  /// 本端**不做乐观删除**：撤回 / 清空只发帧，界面等服务端回推——
+  /// 否则宿主回 `stale_phase` 时会出现「UI 已删、快照又冒出来」。
+  ///
+  /// 与 `pendingQueue`（内核 interject 队列）是两套语义：那个不进本类。
+  List<QueuedInputItem> queuedInputs;
 
   /// 最近一次该会话的错误提示（可上屏；成功发送后清空）。
   String? error;
@@ -395,6 +416,14 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 用它把 `stale_phase` 认成「插话相位不符」并换专用文案；`ok` 一侧没有任何回执，
   /// 成败仍以随后的相位 / 快照帧为准。
   String? _pendingInterjectRid;
+
+  /// 在途队列编辑（撤回 / 清空）请求的 rid 集合。
+  ///
+  /// 为什么是集合而不是单槽：用户可能连点两次撤回，两条回执都要能认领；
+  /// 用单槽会让第二笔的 `stale_phase` 被当成无关错误，既不提示也不重拉。
+  /// 宿主受理不回 ack（只推队列帧），因此这些 rid 在收到 `err` 时消费、其余永久沉睡
+  /// —— 集合按会话重开清空（见 [openSession] / 断开处），不会跨会话累积。
+  final Set<String> _pendingQueueEditRids = <String>{};
 
   /// 帧订阅（连接建立后挂上；断开 / 重连时取消）。
   StreamSubscription<WireFrame>? _frameSub;
@@ -750,6 +779,7 @@ final class BridgeConnectionController extends ChangeNotifier
     // 换会话后旧的停止 / 插话请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    _pendingQueueEditRids.clear();
     activeView = SessionView(
       sid: sid,
       phase: 'idle',
@@ -961,6 +991,86 @@ final class BridgeConnectionController extends ChangeNotifier
       return true;
     } on Object catch (stopError) {
       view.error = describeError(stopError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 生成一个不与在途队列编辑撞号的 rid。
+  ///
+  /// 微秒级连点（或测试里同步触发两次）可能落进同一微秒；撞号的后果是第二笔的
+  /// `stale_phase` 被第一笔的回执消费掉，**失败既无文案也不重拉**（静默缺陷）。
+  /// 因此撞号即补序号，不靠概率。
+  String _nextQueueEditRid(String suffix) {
+    final String stamp = 'r-${DateTime.now().microsecondsSinceEpoch}-$suffix';
+    String rid = stamp;
+    int n = 1;
+    while (_pendingQueueEditRids.contains(rid)) {
+      n += 1;
+      rid = '$stamp-$n';
+    }
+    return rid;
+  }
+
+  /// 撤回排队区的一条（`cmd.kind:'remove_pending_item'`）。
+  ///
+  /// **不做乐观删除**：位置会随服务端变化漂移，本地先删会让越界回执（`stale_phase`）
+  /// 表现为「UI 已删、快照又冒出来」。因此只把帧交给宿主，界面等
+  /// `delta.p.kind:'queue'` / 快照回推（宿主成功受理后 `repushIfSubscribed` 必推一次）。
+  ///
+  /// 回执口径与 `stopSession` 一致：成功不回 ack，只有被拒才回带 `rid` 的 `err`；
+  /// `stale_phase` 在 `_onFrame` 里换成 [queueStalePhaseNotice] 并重拉快照。
+  ///
+  /// @param index 位置下标（0-based，对应 [SessionView.queuedInputs] **当前顺序**）
+  /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
+  Future<bool> removeQueuedItem(int index) async {
+    final SessionView? view = activeView;
+    final RemoteBridge? client = _client;
+    if (view == null || client == null) return false;
+    // 本地越界 = 不发（注定被服务端判 `stale_phase`），且**不设文案**：
+    // 真正「队列变了」的判断权在服务端回执，端上再写一句就成了第二套判据。
+    if (index < 0 || index >= view.queuedInputs.length) return false;
+    try {
+      final RemovePendingItemCommandFrame frame = buildRemovePendingItemFrame(
+        rid: _nextQueueEditRid('q'),
+        sid: view.sid,
+        index: index,
+      );
+      client.sendRaw(frame.toWireJson());
+      _pendingQueueEditRids.add(frame.rid);
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (queueError) {
+      view.error = describeError(queueError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 清空整个排队区（`cmd.kind:'clear_pending_queue'`，无载荷）。
+  ///
+  /// 语义与逐条撤回同一取舍：不乐观清空，等宿主回推。
+  /// 空队列上点清空也照发 —— 宿主 `queueOp` 的 `clear` 在空队列上是幂等成功，
+  /// 端上多做一次「假判断」只会多一条本地说法。
+  ///
+  /// @returns 是否已把帧交给宿主
+  Future<bool> clearPendingQueue() async {
+    final SessionView? view = activeView;
+    final RemoteBridge? client = _client;
+    if (view == null || client == null) return false;
+    try {
+      final ClearPendingQueueCommandFrame frame = buildClearPendingQueueFrame(
+        rid: _nextQueueEditRid('c'),
+        sid: view.sid,
+      );
+      client.sendRaw(frame.toWireJson());
+      _pendingQueueEditRids.add(frame.rid);
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (queueError) {
+      view.error = describeError(queueError);
       _notify();
       return false;
     }
@@ -1380,6 +1490,8 @@ final class BridgeConnectionController extends ChangeNotifier
     // 停止 / 插话请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    // 排队编辑的 rid 集合同属这条连接：断开后迟到的回执不该落到下一条连接
+    _pendingQueueEditRids.clear();
     // 关闭启动时的那份视图：下面有 await，恢复后若用户已点开新会话
     // （activeView 换了对象），迟到的清空不许把新视图一起抹掉。
     final SessionView? viewAtClose = activeView;
@@ -1458,6 +1570,10 @@ final class BridgeConnectionController extends ChangeNotifier
           eventSeq: delta.eventSeq,
           event: delta.event,
         );
+      case QueueDeltaFrame queue when queue.sid == view.sid:
+        // 整份替换（宿主 `buildQueueDeltaFrame` 的 `items` 就是完整队列）：
+        // 空数组也照抄，它表示「队列已清空」——不做本地 diff，也不乐观合并
+        view.queuedInputs = List<QueuedInputItem>.of(queue.items);
       case ConfirmAttentionFrame attention when attention.sid == view.sid:
         // 同一 requestId 不重复入列（宿主可能重发提醒）
         if (!view.attention.any(
@@ -1481,11 +1597,34 @@ final class BridgeConnectionController extends ChangeNotifier
         final bool isInterjectReply =
             _pendingInterjectRid != null && err.rid == _pendingInterjectRid;
         if (isInterjectReply) _pendingInterjectRid = null;
+        // 队列编辑（撤回 / 清空）的 `stale_phase` 只有一个来源：**位置越界**
+        // （宿主 `routeQueueEdit` 把越界 index 映射成 `stale_phase`）。它不是说
+        // 「现在不能操作」，而是「你看到的队列已经变了」——所以文案指向刷新，
+        // 并且必须**立即重拉快照**；重发同一帧只会再越界一次。
+        final String? errRid = err.rid;
+        final bool isQueueEditReply =
+            errRid != null && _pendingQueueEditRids.remove(errRid);
         view.error = isStopReply && err.code == 'no_session'
             ? stopNoSessionNotice
+            : isQueueEditReply && err.code == 'stale_phase'
+            ? queueStalePhaseNotice
             : isInterjectReply && err.code == 'stale_phase'
             ? interjectStalePhaseNotice
             : _describeCode(err.code, err.msg);
+        if (isQueueEditReply && err.code == 'stale_phase') {
+          // 重拉会**新建** SessionView（`error` 初值 null），只设一次的话提示刚亮就被清掉。
+          // 因此在快照落地后把同一句文案写回新视图：它的生命周期绑定「本次越界」，
+          // 下一条快照（`error = null`）照常清掉，不制造粘性假告警。
+          final String staleSid = view.sid;
+          unawaited(
+            openSession(staleSid).then((_) {
+              final SessionView? fresh = activeView;
+              if (fresh == null || fresh.sid != staleSid) return;
+              fresh.error = queueStalePhaseNotice;
+              _notify();
+            }),
+          );
+        }
       default:
         return;
     }
@@ -1502,6 +1641,9 @@ final class BridgeConnectionController extends ChangeNotifier
     view.phase = snapshot.phase;
     // 提问随快照整体替换（快照是唯一可靠真相；不做增量合并，避免残留已答题目）
     view.questions = List<PendingQuestion>.of(snapshot.questions);
+    // 队列同样整份替换：快照里缺该键 = **空队列**（清空正是这么表达的）。
+    // 这里绝不能写成「有值才覆盖」——那会让清空永远到不了界面。
+    view.queuedInputs = List<QueuedInputItem>.of(snapshot.queuedInputs);
     // 快照是当前真相：相位不在待审批，就说明旧审批卡已失效
     if (snapshot.phase != 'confirm-pending') view.attention.clear();
     view.error = null;

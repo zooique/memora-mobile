@@ -16,6 +16,7 @@ final class SnapshotFrame extends WireFrame {
     required this.state,
     required this.phase,
     required this.pendingQueue,
+    required this.queuedInputs,
     required this.rounds,
     required this.questions,
   });
@@ -30,6 +31,11 @@ final class SnapshotFrame extends WireFrame {
       state: state,
       phase: _requireString(state, 'phase'),
       pendingQueue: _requireStringList(payload, 'pendingQueue'),
+      // 快照是「当前真相」：缺该键 = 空队列，**不是**「沿用旧值」（清空恰好就是这么来的）
+      queuedInputs: parseQueuedInputs(
+        payload['queuedInputs'],
+        key: 'queuedInputs',
+      ),
       rounds: _requireMapList(payload, 'rounds'),
       // 提问随 TurnState.waiting 携带（宿主 protocol.ts.PendingQuestionDto）；
       // 缺失 / 非数组视为「无提问」，不是错误——绝大多数相位本来就没有该键
@@ -51,6 +57,16 @@ final class SnapshotFrame extends WireFrame {
 
   /// 待处理队列（宿主端口类型是 `readonly string[]`）。
   final List<String> pendingQueue;
+
+  /// 宿主待发送队列投影（`{ id, text }` 逐条；空表 = 没有排队输入）。
+  ///
+  /// 与 [pendingQueue] 是**两套语义**：`pendingQueue` 是内核 interject 队列（插话进当前轮），
+  /// 本字段是宿主面板「下一条消息排队区」（`chatPanel._queueFeature.view`）的只读投影。
+  /// 字段真源：宿主 `shared/protocol.ts` 的 `QueuedInputView`。
+  ///
+  /// ⚠️ `id` 是**会话内递增序号、重启归零**，不是跨设备地址：上行撤回走**位置索引**
+  /// （`remove_pending_item` 的 `index` 即本表下标），拿 id 当地址在旧快照上必然错位。
+  final List<QueuedInputItem> queuedInputs;
 
   /// 轮次列表（已由宿主 `remoteSnapshotTrim` 裁剪）；字段级模型待 golden fixture 后再补。
   final List<Map<String, Object?>> rounds;
@@ -245,6 +261,44 @@ final class PendingQuestion {
 
   /// 是否允许自定义输入（非选项作答）。
   final bool allowCustom;
+}
+
+/// 待发送队列条目（宿主 `QueuedInputView` 的下行投影）。
+///
+/// 只有 `id` / `text` 两键：宿主侧的附件与技能角标**没有**下发（设计稿 §3 的
+/// 「远端显示粒度」小口径仍未拍板），本端不得自己补字段名。
+final class QueuedInputItem {
+  const QueuedInputItem({required this.id, required this.text});
+
+  /// 会话内递增序号（快照与增量同源；**不是**跨设备地址，见 [SnapshotFrame.queuedInputs]）。
+  final int id;
+
+  /// 排队输入原文（宿主原样透传，本端不 trim、不预渲染 Markdown）。
+  final String text;
+}
+
+/// 解析 `queuedInputs` / `items`：单条坏数据跳过而不是抛错。
+///
+/// 与 [parseQuestions] 同口径——队列是**可选**载荷，一条坏数据不该让整帧快照作废
+/// （否则用户既看不到会话内容，也撤不了队列里的其它条）。
+/// 但「键存在却不是数组」仍抛：那是形状违规，不是单条数据坏。
+///
+/// @param raw  字段原始值（`null` = 缺失）
+/// @param key  字段名（报错文案用；快照是 `queuedInputs`、增量是 `items`）
+List<QueuedInputItem> parseQueuedInputs(Object? raw, {required String key}) {
+  if (raw == null) return const <QueuedInputItem>[];
+  if (raw is! List<Object?>) {
+    throw FrameFormatException('字段 $key 必须是数组');
+  }
+  final List<QueuedInputItem> result = <QueuedInputItem>[];
+  for (final Object? item in raw) {
+    if (item is! Map<String, Object?>) continue;
+    final Object? id = item['id'];
+    final Object? text = item['text'];
+    if (id is! int || text is! String) continue;
+    result.add(QueuedInputItem(id: id, text: text));
+  }
+  return result;
 }
 
 /// 解析 `state.questions`。

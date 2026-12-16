@@ -140,3 +140,42 @@ final class ProcessEventDeltaFrame extends WireFrame {
   /// 轮内事件序号（幂等键，来源 `event.seq`）。
   final int eventSeq;
 }
+
+/// 待发送队列整份增量帧（`t:"evt"`、`kind:"delta"`、`p.kind:"queue"`）。
+///
+/// 字段真源：宿主 `remoteBridgeProtocol.buildQueueDeltaFrame`（唯一构造点）。
+///
+/// ⚠️ **整份替换，不是逐条增量**：`items` 就是该会话当前的完整队列。
+/// 为什么不发逐条 diff：队列短，而条目没有稳定的跨设备地址（`id` 会话内递增、
+/// 重启归零），逐条 diff 会造出第二套身份判据（宿主 `remoteDeltaDiff` 注释同一结论）。
+/// 因此空数组也是有效载荷——它表示「队列空了」，必须整份覆盖掉本端旧值。
+final class QueueDeltaFrame extends WireFrame {
+  const QueueDeltaFrame({
+    required this.sid,
+    required this.seq,
+    required this.items,
+  });
+
+  /// 从 `evt(delta)` 封套构造；`items` 缺失或非数组即抛 [FrameFormatException]。
+  factory QueueDeltaFrame.fromEnvelope(Map<String, Object?> envelope) {
+    final payload = _requirePayload(envelope);
+    final Object? raw = payload['items'];
+    if (raw is! List<Object?>) {
+      throw const FrameFormatException('字段 items 缺失或不是数组');
+    }
+    return QueueDeltaFrame(
+      sid: _requireString(envelope, 'sid'),
+      seq: _requireInt(envelope, 'seq'),
+      items: parseQueuedInputs(raw, key: 'items'),
+    );
+  }
+
+  /// 会话定址。
+  final String sid;
+
+  /// 增量水位（按设备独立递增）。
+  final int seq;
+
+  /// 该会话当前的完整待发送队列（顺序即撤回命令的下标序）。
+  final List<QueuedInputItem> items;
+}

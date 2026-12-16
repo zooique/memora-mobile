@@ -302,3 +302,87 @@ final class AnswerCommandFrame extends WireFrame {
     'p': {'answers': answers},
   });
 }
+
+/// 构造一条 `remove_pending_item` 上行命令（撤回排队区的一条）。
+///
+/// 契约真源：宿主 `remoteCommandParse.ts` 的 `case 'remove_pending_item'` ——
+/// 载荷只认 `p.index`，必须是非负整数；缺字段 / 小数 / 负数 / 字符串一律判 `malformed`
+/// 并**按写坏断连**（`ws.close(1008)`，不是回一条 err）。
+///
+/// ⚠️ `index` 是**位置下标**（0-based，对应本端 `queuedInputs` 的当前顺序），
+/// 不是 `QueuedInputItem.id`：id 是会话内递增序号、重启归零，拿它当地址在旧快照上必然错位。
+/// 因为「位置」会随服务端变化漂移，越界时宿主回 `stale_phase`（手机据此重拉快照），
+/// 所以本层不做本地预判，只保证形状合法。
+RemovePendingItemCommandFrame buildRemovePendingItemFrame({
+  required String rid,
+  required String sid,
+  required int index,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  if (index < 0) throw ArgumentError.value(index, 'index', '必须非负');
+  return RemovePendingItemCommandFrame(rid: rid, sid: sid, index: index);
+}
+
+/// `remove_pending_item` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class RemovePendingItemCommandFrame extends WireFrame {
+  const RemovePendingItemCommandFrame({
+    required this.rid,
+    required this.sid,
+    required this.index,
+  });
+
+  /// 上行请求 id（宿主拒绝时按它回 `err`；成功不回 ack，改推一次队列帧）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 位置下标（0-based，对应 `queuedInputs` 当前顺序）。
+  final int index;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'remove_pending_item',
+    'p': {'index': index},
+  });
+}
+
+/// 构造一条 `clear_pending_queue` 上行命令（清空整个排队区）。
+///
+/// 契约真源：宿主 `remoteCommandParse.ts` 的 `case 'clear_pending_queue'` ——
+/// **忽略一切载荷**（不让手机用载荷表达「清哪几条」，那与逐条撤回重复）。
+/// 故本帧不写 `p`（与 `stop` 同一取舍：写一个空对象会造出载荷语义的假象）。
+/// 空队列上执行是幂等的成功（宿主 `queueOp` 的 `clear` 返回 true），不是错误。
+ClearPendingQueueCommandFrame buildClearPendingQueueFrame({
+  required String rid,
+  required String sid,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  return ClearPendingQueueCommandFrame(rid: rid, sid: sid);
+}
+
+/// `clear_pending_queue` 上行命令帧（仅承载形状；序列化见 [toWireJson]）。
+final class ClearPendingQueueCommandFrame extends WireFrame {
+  const ClearPendingQueueCommandFrame({required this.rid, required this.sid});
+
+  /// 上行请求 id（宿主拒绝时按它回 `err`；成功不回 ack，改推一次队列帧）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'clear_pending_queue',
+  });
+}

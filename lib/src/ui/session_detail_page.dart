@@ -794,6 +794,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
                 style: TextStyle(color: colors.onErrorContainer),
               ),
             ),
+          // 待发送队列贴着输入栏上沿：它是「下一条要发的东西」，离动手处最近。
+          // 空队列整条不渲染（`_QueuedInputBar` 自带早退，不显示「0 条」空壳）。
+          if (view != null)
+            _QueuedInputBar(
+              items: view.queuedInputs,
+              // 只发帧，不做本地删除：真源是服务端的队列回推（见组件注释判据②）
+              onRemove: (int index) =>
+                  unawaited(widget.controller.removeQueuedItem(index)),
+              onClear: () => unawaited(widget.controller.clearPendingQueue()),
+            ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: _input,
             builder:
@@ -936,6 +946,92 @@ class _PhaseBar extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 待发送队列条（宿主排队区的手机镜像，紧贴输入栏）。
+///
+/// 判据来自台账 `REMOTE-QUEUE-UI-1`：
+///  ① **位置即下标**：条目不重排、不排序，`index` 直接是列表下标——与上行
+///     `remove_pending_item` 的 `index` 同一序（拿 `id` 当地址在旧快照上必然错位）；
+///  ② 撤回 / 清空**成功后以服务端回推为准**：本组件不做乐观删除，点完按钮界面不变，
+///     等 `delta.p.kind:'queue'`（或快照）覆盖——否则 `stale_phase` 时会出现
+///     「UI 已删、快照又冒出来」；
+///  ③ 空队列整条不渲染（不显示「0 条」的空壳）。
+class _QueuedInputBar extends StatelessWidget {
+  /// 构造排队条。
+  const _QueuedInputBar({
+    required this.items,
+    required this.onRemove,
+    required this.onClear,
+  });
+
+  /// 当前队列（顺序即撤回下标序）。
+  final List<QueuedInputItem> items;
+
+  /// 撤回第 [index] 条（0-based）。
+  final void Function(int index) onRemove;
+
+  /// 清空整个队列。
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    return Container(
+      key: const ValueKey<String>('session-queued-input-bar'),
+      width: double.infinity,
+      color: colors.surfaceContainerHighest,
+      padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '待发送 ${items.length} 条',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const ValueKey<String>('session-queue-clear'),
+                onPressed: onClear,
+                child: const Text('清空'),
+              ),
+            ],
+          ),
+          for (int index = 0; index < items.length; index += 1)
+            Row(
+              key: ValueKey<String>('session-queue-item-$index'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      items[index].text,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey<String>('session-queue-remove-$index'),
+                  onPressed: () => onRemove(index),
+                  iconSize: 18,
+                  tooltip: '撤回这条',
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
         ],
       ),
     );
