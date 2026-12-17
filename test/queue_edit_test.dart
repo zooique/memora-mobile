@@ -221,6 +221,87 @@ void main() {
     });
   });
 
+  group('离线与连点', () {
+    testWidgets('离线点撤回：不发帧，但给出可见文案（不许静默）', (
+      WidgetTester tester,
+    ) async {
+      // 不建桥 = `_client` 为 null，等价于断线；视图先由 openSession 建出来
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: null,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) => _QueueBridge(),
+      )..profile = _profile;
+      await tester.pumpWidget(_host(controller, 'work-1'));
+      // 页面首帧后会自己发一次 openSession（此时 client 为 null ⇒ 只写入「还没有连上 PC」）
+      await tester.pumpAndSettle();
+
+      expect(await controller.removeQueuedItem(0), isFalse);
+      await tester.pump();
+      expect(controller.activeView!.error, offlineQueueEditNotice);
+      expect(find.text(offlineQueueEditNotice), findsOneWidget);
+
+      expect(await controller.clearPendingQueue(), isFalse);
+      await tester.pump();
+      expect(controller.activeView!.error, offlineQueueEditNotice);
+    });
+
+    testWidgets('连点撤回：第一笔未落定前第二笔不发（只出一帧）', (
+      WidgetTester tester,
+    ) async {
+      final _QueueBridge bridge = _QueueBridge(
+        initialQueue: <Map<String, Object?>>[
+          <String, Object?>{'id': 1, 'text': '第一条'},
+        ],
+      );
+      final controller = await _boot(tester, bridge, 'work-1');
+
+      expect(await controller.removeQueuedItem(0), isTrue);
+      expect(await controller.removeQueuedItem(0), isFalse);
+      expect(bridge.sent, hasLength(1));
+      expect(controller.activeView!.error, queueEditInFlightNotice);
+
+      // 服务端回推即视为落定：在途标记清掉，下一次能正常发
+      bridge.emit(_snapshotFrame(sid: 'work-1'));
+      await tester.pump();
+      expect(await controller.clearPendingQueue(), isTrue);
+      expect(bridge.sent, hasLength(2));
+    });
+
+    testWidgets('stale 后重拉失败：失败原因不被「正在刷新…」覆盖', (
+      WidgetTester tester,
+    ) async {
+      final _QueueBridge bridge = _QueueBridge(
+        initialQueue: <Map<String, Object?>>[
+          <String, Object?>{'id': 1, 'text': '第一条'},
+        ],
+      );
+      final controller = await _boot(tester, bridge, 'work-1');
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('session-queue-remove-0')),
+      );
+      await tester.pump();
+      final String rid =
+          (jsonDecode(bridge.sent.single) as Map<String, Object?>)['rid']!
+              as String;
+
+      bridge.subscribeError = const _FakeReloadFailure();
+      bridge.emit(_errFrame(rid: rid, sid: 'work-1', code: 'stale_phase'));
+      await tester.pumpAndSettle();
+
+      final String? shown = controller.activeView!.error;
+      expect(shown, isNotNull);
+      expect(shown, contains(queueStalePhaseNotice));
+      expect(shown, contains('刷新未成功'));
+      expect(shown, contains('测试用重拉失败'));
+    });
+  });
+
   group('界面与回执', () {
     testWidgets('有队列时渲染每条 + 清空键；点撤回发 p.index，界面不乐观删除', (
       WidgetTester tester,
@@ -354,6 +435,13 @@ void main() {
   });
 }
 
+final class _FakeReloadFailure implements Exception {
+  const _FakeReloadFailure();
+
+  @override
+  String toString() => '测试用重拉失败';
+}
+
 /// 建一条「已连接 + 当前会话」的控制器并挂上页面。
 Future<BridgeConnectionController> _boot(
   WidgetTester tester,
@@ -390,6 +478,9 @@ final class _QueueBridge implements RemoteBridge {
   /// 已发出的上行帧原文。
   final List<String> sent = <String>[];
 
+  /// 下一次 `subscribe` 抛错（锁「重拉失败时文案不许被覆盖」）。
+  Object? subscribeError;
+
   final StreamController<WireFrame> _frames =
       StreamController<WireFrame>.broadcast();
 
@@ -423,6 +514,8 @@ final class _QueueBridge implements RemoteBridge {
   @override
   Future<SnapshotFrame> subscribe(String sid) async {
     subscribeCount += 1;
+    final Object? failure = subscribeError;
+    if (failure != null) throw failure;
     return parseFrame(
           jsonEncode(<String, Object?>{
             't': 'evt',

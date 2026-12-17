@@ -98,6 +98,17 @@ const String interjectStalePhaseNotice = '当前相位不允许插话，请稍�
 /// 复用插话那句会让用户以为等一会儿再点就行，实际重发同一帧只会再越界一次。
 const String queueStalePhaseNotice = '队列已经变了，正在刷新…';
 
+/// 离线时点队列编辑的文案（**必须可见**：此前直接 `return false`，用户点完什么都不知道）。
+///
+/// 断线状态下上行帧根本发不出去，宿主那侧也没有任何回执可指望——沉默等于让用户以为已生效。
+const String offlineQueueEditNotice = '当前离线，操作没发出去。';
+
+/// 上一笔队列编辑还没被服务端确认时的连点文案（不重发第二帧）。
+///
+/// 队列在宿主的真源只有一份，连点两次会让第二笔拿着同一份旧视图再下一次指令；
+/// 与其发出去再被 `stale_phase` 打回，不如在端上等第一笔的结果（快照 / 回推即视为已处理）。
+const String queueEditInFlightNotice = '上一笔还在路上，稍等一下。';
+
 /// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
 ///
 /// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
@@ -1025,8 +1036,20 @@ final class BridgeConnectionController extends ChangeNotifier
   /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
   Future<bool> removeQueuedItem(int index) async {
     final SessionView? view = activeView;
+    if (view == null) return false;
+    // 连点保护：上一笔还没落定（既无 err 也无快照/回推）就不发第二帧
+    if (_pendingQueueEditRids.isNotEmpty) {
+      view.error = queueEditInFlightNotice;
+      _notify();
+      return false;
+    }
     final RemoteBridge? client = _client;
-    if (view == null || client == null) return false;
+    if (client == null) {
+      // 离线必须给可见反馈：此前这里静默 return，用户点完不知道有没有生效
+      view.error = offlineQueueEditNotice;
+      _notify();
+      return false;
+    }
     // 本地越界 = 不发（注定被服务端判 `stale_phase`），且**不设文案**：
     // 真正「队列变了」的判断权在服务端回执，端上再写一句就成了第二套判据。
     if (index < 0 || index >= view.queuedInputs.length) return false;
@@ -1057,8 +1080,18 @@ final class BridgeConnectionController extends ChangeNotifier
   /// @returns 是否已把帧交给宿主
   Future<bool> clearPendingQueue() async {
     final SessionView? view = activeView;
+    if (view == null) return false;
+    if (_pendingQueueEditRids.isNotEmpty) {
+      view.error = queueEditInFlightNotice;
+      _notify();
+      return false;
+    }
     final RemoteBridge? client = _client;
-    if (view == null || client == null) return false;
+    if (client == null) {
+      view.error = offlineQueueEditNotice;
+      _notify();
+      return false;
+    }
     try {
       final ClearPendingQueueCommandFrame frame = buildClearPendingQueueFrame(
         rid: _nextQueueEditRid('c'),
@@ -1620,7 +1653,12 @@ final class BridgeConnectionController extends ChangeNotifier
             openSession(staleSid).then((_) {
               final SessionView? fresh = activeView;
               if (fresh == null || fresh.sid != staleSid) return;
-              fresh.error = queueStalePhaseNotice;
+              // 重拉自己会写失败文案（`还没有连上 PC` / `describeError`）。此前无条件覆盖成
+              // 「正在刷新…」，用户看不到刷新失败的原因。现在只在成功时写提示，失败时保留原因
+              // 并追加一句刷新未完成——两种信息都不许丢。
+              fresh.error = fresh.error == null
+                  ? queueStalePhaseNotice
+                  : '$queueStalePhaseNotice（刷新未成功：${fresh.error}）';
               _notify();
             }),
           );
@@ -1635,6 +1673,9 @@ final class BridgeConnectionController extends ChangeNotifier
   void _applySnapshot(SnapshotFrame snapshot) {
     final SessionView? view = activeView;
     if (view == null || view.sid != snapshot.sid) return;
+    // 快照 = 宿主受理后的最新状态：走到这里说明队列编辑已落定（无论成败），
+    // 清掉在途标记，否则连点保护会一直挂着，后续撤回再也发不出去。
+    _pendingQueueEditRids.clear();
     // 快照仍是全量替换（不合并、不叠加旧轮），只在消费侧取尾部窗口：
     // 与 PC historyLoad 的 60 轮口径对齐，避免长会话拖慢首屏与滚动。
     view.rounds = recentRoundsWindow(snapshot.rounds);
