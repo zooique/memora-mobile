@@ -1644,8 +1644,17 @@ final class BridgeConnectionController extends ChangeNotifier
     // 队列同样整份替换：快照里缺该键 = **空队列**（清空正是这么表达的）。
     // 这里绝不能写成「有值才覆盖」——那会让清空永远到不了界面。
     view.queuedInputs = List<QueuedInputItem>.of(snapshot.queuedInputs);
-    // 快照是当前真相：相位不在待审批，就说明旧审批卡已失效
-    if (snapshot.phase != 'confirm-pending') view.attention.clear();
+    // 快照里的相位是内核 `TurnState` 四值（`idle` / `running` / `waiting` / `settled`），
+    // **没有**宿主 `RemotePhase` 的 `confirm-pending`。此前拿 `!= 'confirm-pending'` 判「旧审批卡
+    // 已失效」，条件恒真 ⇒ 每一次重拉快照都会把还在等裁决的卡连角标一起清掉。
+    // 快照能自证的只有两种相位「不可能还有待裁决」：轮已收场（`settled`）/ 会话空闲（`idle`）。
+    // 其余相位保守保留——审批卡的增删由 `attention` 帧与 status 增量维护（后者比的是五值
+    // `RemotePhase`，见上方 `ConfirmAttentionFrame` 分支）；用户误点已被处理的旧卡时，
+    // 宿主回的错误码会给出可见反馈，比「卡凭空消失」可诊断。
+    final String snapshotPhase = snapshot.phase;
+    if (snapshotPhase == 'settled' || snapshotPhase == 'idle') {
+      view.attention.clear();
+    }
     view.error = null;
   }
 
