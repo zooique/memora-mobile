@@ -116,6 +116,45 @@ final class StopCommandFrame extends WireFrame {
   });
 }
 
+/// 构造一条 `resume` 上行业务命令（解暂停，续跑同一轮）。
+///
+/// 契约真源：宿主 `remoteCommandParse.ts` 的 `resume` 分支（无业务载荷，只按 `sid` 定址）
+/// + `remoteCommandPolicy` 的 `resume` 行——仅 `waiting-pause` 放行；`waiting-ask` 回
+/// `stale_phase`（还卡在问答，解暂停也推进不了）；`idle` / `running` / `confirm-pending`
+/// 回 `already_resumed`（**幂等成功，不是错误**）。
+///
+/// ⚠️ 与 ctl 帧 [ResumeCommandFrame] 同名不同义：那个是断线重连的**水位恢复**
+/// （`t:'resume'` + `upSeq` / `recvSeq`），本帧是业务命令（`cmd.kind:'resume'`，无载荷）。
+/// 两者不能互代——用错一个要么补不回漏掉的帧，要么续不动暂停的轮。
+ResumeExecutionCommandFrame buildResumeExecutionCommandFrame({
+  required String rid,
+  required String sid,
+}) {
+  if (rid.isEmpty) throw ArgumentError.value(rid, 'rid', '不能为空');
+  if (sid.isEmpty) throw ArgumentError.value(sid, 'sid', '不能为空');
+  return ResumeExecutionCommandFrame(rid: rid, sid: sid);
+}
+
+/// `resume` 上行业务命令帧（解暂停；仅承载形状，序列化见 [toWireJson]）。
+final class ResumeExecutionCommandFrame extends WireFrame {
+  const ResumeExecutionCommandFrame({required this.rid, required this.sid});
+
+  /// 上行请求 id（宿主拒绝时按它回执；成功不回 ack，只推相位增量）。
+  final String rid;
+
+  /// 目标会话定址。
+  final String sid;
+
+  /// 序列化为宿主可解析的 JSON 文本。
+  String toWireJson() => jsonEncode({
+    't': 'cmd',
+    'ch': 'cmd',
+    'rid': rid,
+    'sid': sid,
+    'kind': 'resume',
+  });
+}
+
 /// 构造一条 `interject` 上行命令（运行中插话，不新开轮）。
 ///
 /// 契约真源：宿主 `remoteCommandParse.ts` 的 `interject` 分支——载荷只取 `p.text`，

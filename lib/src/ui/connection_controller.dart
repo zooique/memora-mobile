@@ -109,6 +109,33 @@ const String offlineQueueEditNotice = '当前离线，操作没发出去。';
 /// 与其发出去再被 `stale_phase` 打回，不如在端上等第一笔的结果（快照 / 回推即视为已处理）。
 const String queueEditInFlightNotice = '上一笔还在路上，稍等一下。';
 
+/// 继续（解暂停）被宿主回 `stale_phase` 时的专用文案。
+///
+/// `resume` 的 `stale_phase` 只有一个来源：会话其实停在 `waiting-ask`
+/// （还卡在问答，解暂停推进不了）。其余相位宿主回的是 `already_resumed`——
+/// 那是幂等成功，见 `_onFrame` 的处理，不弹错。
+const String resumeStalePhaseNotice = '这一轮正在等你回答，先回答上面的问题再继续。';
+
+/// 宿主 `TurnState` → 本端「暂停事实」（**唯一派生点**）
+///
+/// 宿主 `shared/turnProjection.ts` 的 `deriveTurnState` 把暂停折叠成
+/// `{ phase: 'waiting', reason: 'pause', pausePending?: true }`：
+///   - `reason: 'pause'` 且不带 `pausePending` ⇒ 会话真的挂起了（可以继续）；
+///   - 带 `pausePending: true` ⇒ 暂停申请在途（step 边界未到），此时没有可继续的落点；
+///   - `reason: 'ask'` 属问答挂起，**不是**暂停（宿主对 resume 会回 `stale_phase`）。
+///
+/// 为什么必须在本端派生：快照与状态增量下发的都是**原始 `TurnState`**，不是宿主
+/// 命令裁决用的 `RemotePhase`（`waiting-ask` / `waiting-pause` / `confirm-pending`）。
+/// 页面此前只在词表里兼容 `waiting-pause`，生产路径上永远命中不到 ⇒ 暂停显示成
+/// 「等待输入」，且没有任何出口。派生收在这里，页面只读结论、不自己拆 `state`。
+({bool paused, bool pausePending}) pauseFactsOf(Map<String, Object?> state) {
+  if (state['phase'] != 'waiting' || state['reason'] != 'pause') {
+    return (paused: false, pausePending: false);
+  }
+  final bool pending = state['pausePending'] == true;
+  return (paused: !pending, pausePending: pending);
+}
+
 /// 取尾部轮次窗口（消费侧唯一裁剪点，纯函数可单测）。
 ///
 /// 超限时返回新列表（不改入参）；未超限时也返回拷贝，和 `_applySnapshot` 的
@@ -163,6 +190,15 @@ final class SessionView {
   /// 相位（`idle` / `running` / `waiting` / `settled` / `confirm-pending`）。
   String phase;
 
+  /// 会话是否真的停在暂停点（宿主 `TurnState.reason === 'pause'` 且不带 `pausePending`）。
+  ///
+  /// 唯一写口 = [pauseFactsOf] 的结论（快照与状态增量共用同一派生），页面只读、不自己拆
+  /// `state`：`phase` 只到 `waiting` 这一层，「等你回答」与「已暂停」在这个字段上分不开。
+  bool paused = false;
+
+  /// 暂停申请在途（step 边界未到、尚未真正挂起）——此时没有可继续的落点。
+  bool pausePending = false;
+
   /// 轮次列表（`TrimmedRound` 原始对象；字段读取集中在详情页的 `_RoundCard`）。
   List<Map<String, Object?>> rounds;
 
@@ -191,6 +227,12 @@ final class SessionView {
 
   /// 是否正在生成（决定「生成中」占位与停止键）。
   bool get isRunning => phase == 'running';
+
+  /// 是否可以「继续」（解暂停的出口）。
+  ///
+  /// 只认真挂起（[paused]），不认暂停申请在途：宿主 `resume` 列只放行 `waiting-pause`，
+  /// 申请在途时点继续只会撞 `already_resumed`，等于给用户一个假装能用的按钮。
+  bool get canResume => paused;
 
   /// 是否可以把文本补充到当前轮（远程 `interject` 相位表的手机镜像）。
   ///
@@ -427,6 +469,12 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 用它把 `stale_phase` 认成「插话相位不符」并换专用文案；`ok` 一侧没有任何回执，
   /// 成败仍以随后的相位 / 快照帧为准。
   String? _pendingInterjectRid;
+
+  /// 在途「继续」（解暂停）请求的 rid。
+  ///
+  /// 宿主对 `resume` 的答复只有两种：`already_resumed`（幂等成功，需静默重拉纠正视图）
+  /// 与 `stale_phase`（还在等回答，换专用文案）；真成功只推相位增量、不回 ack。
+  String? _pendingResumeRid;
 
   /// 在途队列编辑（撤回 / 清空）请求的 rid 集合。
   ///
@@ -790,6 +838,7 @@ final class BridgeConnectionController extends ChangeNotifier
     // 换会话后旧的停止 / 插话请求不再有归处：清掉相关，避免迟到 err 改写新会话的错误文案
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    _pendingResumeRid = null;
     _pendingQueueEditRids.clear();
     activeView = SessionView(
       sid: sid,
@@ -961,6 +1010,37 @@ final class BridgeConnectionController extends ChangeNotifier
       return true;
     } on Object catch (interjectError) {
       view.error = describeError(interjectError);
+      _notify();
+      return false;
+    }
+  }
+
+  /// 请求继续（解暂停）：`cmd.kind:'resume'`，续跑同一轮、**不开新轮**。
+  ///
+  /// 相位裁决在宿主：仅 `waiting-pause` 放行。三种答复：
+  ///   - `already_resumed`（idle / running / confirm-pending）按契约是**幂等成功**——
+  ///     不弹错，只重拉一次快照把本端视图纠正过来（截图式假暂停不该让用户看到红字）；
+  ///   - `stale_phase`（还在 `waiting-ask`）换 [resumeStalePhaseNotice]；
+  ///   - 真成功**不回 ack**，只推相位增量——按钮随相位消失就是回执。
+  ///
+  /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
+  Future<bool> resumeExecution() async {
+    final SessionView? view = activeView;
+    final RemoteBridge? client = _client;
+    if (view == null || client == null) return false;
+    try {
+      final ResumeExecutionCommandFrame frame =
+          buildResumeExecutionCommandFrame(
+            rid: 'r-${DateTime.now().microsecondsSinceEpoch}',
+            sid: view.sid,
+          );
+      client.sendRaw(frame.toWireJson());
+      _pendingResumeRid = frame.rid;
+      view.error = null;
+      _notify();
+      return true;
+    } on Object catch (resumeError) {
+      view.error = describeError(resumeError);
       _notify();
       return false;
     }
@@ -1263,6 +1343,7 @@ final class BridgeConnectionController extends ChangeNotifier
     activeView = null;
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    _pendingResumeRid = null;
     status = BridgeConnectionStatus.idle;
     error = null;
     notice = null;
@@ -1523,6 +1604,7 @@ final class BridgeConnectionController extends ChangeNotifier
     // 停止 / 插话请求的失败回执也随连接失效（迟到 err 不该落到下一条连接）
     _pendingStopRid = null;
     _pendingInterjectRid = null;
+    _pendingResumeRid = null;
     // 排队编辑的 rid 集合同属这条连接：断开后迟到的回执不该落到下一条连接
     _pendingQueueEditRids.clear();
     // 关闭启动时的那份视图：下面有 await，恢复后若用户已点开新会话
@@ -1582,6 +1664,8 @@ final class BridgeConnectionController extends ChangeNotifier
         _applySnapshot(snapshot);
       case StatusDeltaFrame status when status.sid == view.sid:
         view.phase = status.phase;
+        // 暂停事实与相位同源同帧：漏这一步会让「已暂停」永远停在快照那一刻的值
+        _applyPauseFacts(view, status.state);
         // 相位离开 waiting(ask) 时宿主下发空 questions ⇒ 提问卡随帧消失
         view.questions = List<PendingQuestion>.of(status.questions);
         if (status.phase != 'confirm-pending') view.attention.clear();
@@ -1637,13 +1721,24 @@ final class BridgeConnectionController extends ChangeNotifier
         final String? errRid = err.rid;
         final bool isQueueEditReply =
             errRid != null && _pendingQueueEditRids.remove(errRid);
+        final bool isResumeReply =
+            _pendingResumeRid != null && errRid == _pendingResumeRid;
+        if (isResumeReply) _pendingResumeRid = null;
         view.error = isStopReply && err.code == 'no_session'
             ? stopNoSessionNotice
             : isQueueEditReply && err.code == 'stale_phase'
             ? queueStalePhaseNotice
             : isInterjectReply && err.code == 'stale_phase'
             ? interjectStalePhaseNotice
+            : isResumeReply && err.code == 'stale_phase'
+            ? resumeStalePhaseNotice
             : _describeCode(err.code, err.msg);
+        if (isResumeReply && err.code == 'already_resumed') {
+          // 幂等成功（会话本就不在暂停态）：本端视图是旧的，用户点了「继续」说明他看到的
+          // 界面对不上——静默重拉一次把相位纠正回来，不把「其实是成功」写成红字。
+          view.error = null;
+          unawaited(openSession(view.sid));
+        }
         if (isQueueEditReply && err.code == 'stale_phase') {
           // 重拉会**新建** SessionView（`error` 初值 null），只设一次的话提示刚亮就被清掉。
           // 因此在快照落地后把同一句文案写回新视图：它的生命周期绑定「本次越界」，
@@ -1680,6 +1775,7 @@ final class BridgeConnectionController extends ChangeNotifier
     // 与 PC historyLoad 的 60 轮口径对齐，避免长会话拖慢首屏与滚动。
     view.rounds = recentRoundsWindow(snapshot.rounds);
     view.phase = snapshot.phase;
+    _applyPauseFacts(view, snapshot.state);
     // 提问随快照整体替换（快照是唯一可靠真相；不做增量合并，避免残留已答题目）
     view.questions = List<PendingQuestion>.of(snapshot.questions);
     // 队列同样整份替换：快照里缺该键 = **空队列**（清空正是这么表达的）。
@@ -1697,6 +1793,13 @@ final class BridgeConnectionController extends ChangeNotifier
       view.attention.clear();
     }
     view.error = null;
+  }
+
+  /// 把 `TurnState` 的暂停事实写进视图（快照与状态增量共用同一派生，见 [pauseFactsOf]）。
+  void _applyPauseFacts(SessionView view, Map<String, Object?> state) {
+    final ({bool paused, bool pausePending}) facts = pauseFactsOf(state);
+    view.paused = facts.paused;
+    view.pausePending = facts.pausePending;
   }
 
   /// 正文增量：按 `roundId` 追加到最后一段（轮不存在则新建一轮，避免首帧前丢字）。

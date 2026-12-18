@@ -358,6 +358,16 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
     if (mounted) setState(() {});
   }
 
+  /// 点「继续」：只把 `cmd.kind:'resume'` 交给宿主，不做乐观相位变更。
+  ///
+  /// 成功不回 ack，相位帧到达后按钮自己消失（那是唯一的回执）；失败原因由控制器
+  /// 写进 [SessionView.error]，页面沿用既有错误条展示，不再另做一套提示。
+  Future<void> _resume() async {
+    final SessionView? view = _sessionView();
+    if (view == null || !view.canResume) return;
+    await widget.controller.resumeExecution();
+  }
+
   /// 点击停止键：只把 `cmd.stop` 交给宿主，不做乐观状态变更。
   ///
   /// 可用性已在按钮侧按 [isStoppablePhase] 判过；这里再判一次是防「点击与相位帧赛跑」时
@@ -699,7 +709,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
       body: Column(
         children: <Widget>[
           // 草稿页还没有相位可报；建会话后视图存在，相位条恢复
-          if (!_isDraft) _PhaseBar(view: view),
+          if (!_isDraft) _PhaseBar(view: view, onResume: _resume),
           if (view?.attention.isNotEmpty ?? false)
             ...view!.attention.map(
               (ConfirmAttentionFrame item) => _AttentionCard(
@@ -903,29 +913,42 @@ class _DraftHint extends StatelessWidget {
 /// 相位条（如实展示 PC 端这一轮的运行状态）。
 class _PhaseBar extends StatelessWidget {
   /// 构造相位条。
-  const _PhaseBar({required this.view});
+  const _PhaseBar({required this.view, required this.onResume});
 
   /// 当前会话视图（null = 尚未载入）。
   final SessionView? view;
 
+  /// 点「继续」：把 `cmd.kind:'resume'` 交给宿主（成败由相位帧与 `error` 说话）。
+  final VoidCallback onResume;
+
   @override
   Widget build(BuildContext context) {
     final String phase = view?.phase ?? 'loading';
+    // 暂停必须先于相位词表判定：宿主下发的 `TurnState` 只把暂停折成
+    // `waiting`（真因在 `state.reason === 'pause'`），只看相位会把「已暂停」显示成
+    // 「等待输入」，用户既不知道它停着、也找不到继续的出口。
+    final bool paused = view?.paused ?? false;
+    final bool pausePending = view?.pausePending ?? false;
     // ⚠️ 相位有两套词表，本字段会同时收到二者，映射必须全覆盖（2026-11-28 排雷）：
-    //   · 快照帧 `p.state.phase`（内核 TurnState）：idle / running / waiting / settled
-    //   · 状态增量帧 `p.phase`（宿主 remotePhaseOf 折算）：idle / running /
-    //     waiting-ask / waiting-pause / confirm-pending
+    //   · 快照帧 / 状态增量的 `state.phase`（内核 TurnState）：idle / running /
+    //     waiting / settled（`waiting` 的真因在 `state.reason`）
+    //   · 宿主 `remotePhaseOf` 折算值：waiting-ask / waiting-pause / confirm-pending
+    //     （只在命令裁决与列表用，生产帧里到不了这里；留着仅为兼容旧样本）
     // 只照其中一套写，另一套会落到 default 显示「载入中」——暂停时看起来像卡死。
-    final (String label, Color color) = switch (phase) {
-      'running' => ('生成中', Colors.blue),
-      'waiting' => ('等待输入', Colors.orange),
-      'waiting-ask' => ('等你回答', Colors.orange),
-      'waiting-pause' => ('已暂停', Colors.orange),
-      'settled' => ('已收场', Colors.green),
-      'confirm-pending' => ('待审批', Colors.deepOrange),
-      'idle' => ('空闲', Colors.grey),
-      _ => ('载入中', Colors.grey),
-    };
+    final (String label, Color color) = paused
+        ? ('已暂停', Colors.orange)
+        : pausePending
+        ? ('正在暂停…', Colors.orange)
+        : switch (phase) {
+            'running' => ('生成中', Colors.blue),
+            'waiting' => ('等待输入', Colors.orange),
+            'waiting-ask' => ('等你回答', Colors.orange),
+            'waiting-pause' => ('已暂停', Colors.orange),
+            'settled' => ('已收场', Colors.green),
+            'confirm-pending' => ('待审批', Colors.deepOrange),
+            'idle' => ('空闲', Colors.grey),
+            _ => ('载入中', Colors.grey),
+          };
     return Container(
       width: double.infinity,
       // 状态条只做「一条细提示」，不抢正文注意力：低高度 + 小圆点 + 小字号
@@ -947,6 +970,22 @@ class _PhaseBar extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
+          // 继续只认「真挂起」：暂停申请在途时点它必然撞 already_resumed，
+          // 给一个按不动的按钮比不给更糟（见 `SessionView.canResume`）。
+          if (paused) ...<Widget>[
+            const Spacer(),
+            TextButton(
+              onPressed: onResume,
+              style: TextButton.styleFrom(
+                foregroundColor: color,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 28),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                visualDensity: VisualDensity.compact,
+              ),
+              child: const Text('继续', style: TextStyle(fontSize: 12)),
+            ),
+          ],
         ],
       ),
     );
