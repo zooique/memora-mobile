@@ -1575,9 +1575,11 @@ final class BridgeConnectionController extends ChangeNotifier
     // 派发清单 / 在跑集合与列表同批到达：一起落、一起被下一次列表覆盖（不另存副本）。
     dispatchedSessions = list.dispatchedSessions;
     runningSessionIds = list.runningIds.toSet();
-    // 列表行带宿主的确切待裁决数（`pendingConfirmCount`）：0 就是「一条都没了」。
+    // 列表行的待裁决数（`pendingConfirmCount`）新宿主恒写、含 0：0 就是「一条都没了」。
     // 这是审批卡在 PC 端被裁决后手机侧唯一能收到的证据——status 增量只带内核四值相位，
     // 说不出「还有没有待裁决」，所以清卡不能靠它（见 `_onFrame` 的相位分支注释）。
+    // 旧宿主省略该键（读到 null）不走清卡：缺省与「旧宿主没这个字段」不可区分，
+    // 保守留卡，等快照或列表计数 0 抵达（三态口径见 `_setPendingCount`）。
     final SessionView? view = activeView;
     if (view != null) {
       for (final SessionSummary item in sessions) {
