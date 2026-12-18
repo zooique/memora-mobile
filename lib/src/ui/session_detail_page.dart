@@ -1449,6 +1449,40 @@ bool hasOutputTruncatedEvidence(Object? rawEvidence) {
   return false;
 }
 
+/// 本轮「没交付出去」的原因与一句人话（讲给用户，不讲给模型）。
+///
+/// 唯一判据 = 内核落盘证据 `evidence` 中的 `delivery_failed`，原因取 `payload.reason`
+/// 四值（`empty-response` / `dropped-tool-calls` / `request-failed` /
+/// `stream-interrupted`，字面量真源在内核 `DeliveryFailureReason`）。为什么必须按证据读、
+/// 不能按 `status` 判：交付失败轮的收场与「用户主动停」在 status 面完全同态（都是
+/// `interrupted`），盘面上只有这条证据能把两件事分开。
+///
+/// 未识别的 reason（旧宿主 / 未来新增因）回落到通用句而不是不显示——「这轮没交付」这个
+/// 事实本身仍然成立，只是归因未知；空数组 / 非数组 / 缺字段一律 null（旧轮保持原渲染，
+/// 不反推成「当时交付成功了」）。
+({String reason, String text})? deliveryFailureNotice(Object? rawEvidence) {
+  if (rawEvidence is! List<Object?>) return null;
+  for (final Object? item in rawEvidence) {
+    if (item is! Map<String, Object?> || item['type'] != 'delivery_failed') {
+      continue;
+    }
+    final Object? payload = item['payload'];
+    final Object? reason = payload is Map<String, Object?>
+        ? payload['reason']
+        : null;
+    final String key = reason is String && reason.isNotEmpty ? reason : '';
+    final String text = switch (key) {
+      'empty-response' => '这一轮模型没返回任何内容，等于没交付。重试一次通常就好。',
+      'dropped-tool-calls' => '这一轮模型只发了工具调用就断了，没有结论产出。重试；反复出现要查工具是否可读。',
+      'request-failed' => '请求没送到上游或被拒，这一轮没有产出。多为网络或额度问题，稍后重试。',
+      'stream-interrupted' => '输出中途断了，这一轮没交付完整内容。重试可重新生成。',
+      _ => '这一轮没有交付结果（原因未标记）。重试一次；反复出现请到 PC 端看诊断。',
+    };
+    return (reason: key.isEmpty ? 'unknown' : key, text: text);
+  }
+  return null;
+}
+
 /// 截断提示文案：说清「没显示多少」，不冒充看到了全部。
 String _truncatedText(({int processEvents, int assistantLog}) counts) {
   final List<String> parts = <String>[
@@ -1608,6 +1642,10 @@ class RoundCard extends StatelessWidget {
     // 输出预算截断与「手机端裁剪了多少过程」是两件事：前者是模型没写完，必须明示；
     // 后者只是远程快照为控帧大小少发了早期明细。两者可同时出现，不能合并成一句。
     final bool outputTruncated = hasOutputTruncatedEvidence(round['evidence']);
+    // 「这一轮根本没交付」与「交付了但被截断」是两件事，各读各的证据、各占一行提示，
+    // 不合并也不互相压制：前者是内容没交出来，后者是交了一半。
+    final ({String reason, String text})? deliveryFailure =
+        deliveryFailureNotice(round['evidence']);
     // 搜索失败与「零命中」靠证据载荷的 degraded 区分；只用于过程区事实提示，
     // 不改工具执行的 ok / 失败计数（那是内核 outcome 的语义，不能由展示层重判）。
     final int degradedSearchCount = degradedWebSearchCount(round['evidence']);
@@ -1801,6 +1839,26 @@ class RoundCard extends StatelessWidget {
               ),
           ] else if (running)
             Text('生成中…', style: TextStyle(color: colors.outline)),
+          if (deliveryFailure != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(Icons.error_outline, size: 15, color: colors.error),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    deliveryFailure.text,
+                    key: const ValueKey<String>('round-delivery-failed'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           if (outputTruncated) ...<Widget>[
             const SizedBox(height: 6),
             Row(

@@ -532,7 +532,9 @@ void main() {
     expect(find.textContaining('手机端未显示'), findsNothing);
   });
 
-  testWidgets('output_truncated 证据明示「模型没写完」，不与快照裁剪混为一谈', (WidgetTester tester) async {
+  testWidgets('output_truncated 证据明示「模型没写完」，不与快照裁剪混为一谈', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       _host(
         _round(
@@ -577,6 +579,74 @@ void main() {
     );
   });
 
+  testWidgets('delivery_failed 证据明示「这一轮没交付」，与截断提示各占一行', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '',
+          status: 'interrupted',
+          evidence: <Object?>[
+            <String, Object?>{
+              'type': 'delivery_failed',
+              'payload': <String, Object?>{'reason': 'stream-interrupted'},
+            },
+          ],
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-delivery-failed')),
+      findsOneWidget,
+    );
+    expect(find.textContaining('没交付完整内容'), findsOneWidget);
+    // 交付失败不等于模型截断：不顺手点亮 output_truncated 那条提示。
+    expect(
+      find.byKey(const ValueKey<String>('round-output-truncated')),
+      findsNothing,
+    );
+
+    // 只有 status=interrupted、没有证据的轮（用户主动停）不提示——盘面上这两件事同态。
+    await tester.pumpWidget(
+      _host(_round(assistantText: '我停了', status: 'interrupted')),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-delivery-failed')),
+      findsNothing,
+    );
+  });
+
+  test('delivery_failed 四因各有一句人话，未知因回落通用句', () {
+    ({String reason, String text})? read(Object? reason) =>
+        deliveryFailureNotice(<Object?>[
+          <String, Object?>{
+            'type': 'delivery_failed',
+            'payload': <String, Object?>{'reason': reason},
+          },
+        ]);
+
+    expect(read('empty-response')?.text, contains('没返回任何内容'));
+    expect(read('dropped-tool-calls')?.text, contains('只发了工具调用'));
+    expect(read('request-failed')?.text, contains('没送到上游'));
+    expect(read('stream-interrupted')?.text, contains('输出中途断了'));
+    // 未识别 / 缺失 reason：事实仍成立，只丢归因，不能静默不显示。
+    expect(read('some-future-reason')?.reason, 'some-future-reason');
+    expect(read('some-future-reason')?.text, contains('原因未标记'));
+    expect(read(null)?.reason, 'unknown');
+    expect(read(null)?.text, contains('原因未标记'));
+    // 无证据 / 坏结构返回 null，不按 status 猜。
+    expect(deliveryFailureNotice(null), isNull);
+    expect(deliveryFailureNotice('delivery_failed'), isNull);
+    expect(
+      deliveryFailureNotice(<Object?>[
+        42,
+        <String, Object?>{'type': 'other'},
+      ]),
+      isNull,
+    );
+  });
+
   test('output_truncated 判据只认证据类型，坏数据不拖垮整轮', () {
     expect(hasOutputTruncatedEvidence(null), isFalse);
     expect(hasOutputTruncatedEvidence('output_truncated'), isFalse);
@@ -591,8 +661,9 @@ void main() {
     );
   });
 
-  testWidgets('搜索失败证据从 round.evidence 接到过程区，零命中不误报',
-      (WidgetTester tester) async {
+  testWidgets('搜索失败证据从 round.evidence 接到过程区，零命中不误报', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(
       _host(
         _round(
@@ -635,10 +706,7 @@ void main() {
           evidence: <Object?>[
             <String, Object?>{
               'type': 'web_search_result',
-              'payload': <String, Object?>{
-                'count': 0,
-                'titles': <Object?>[],
-              },
+              'payload': <String, Object?>{'count': 0, 'titles': <Object?>[]},
             },
           ],
         ),
