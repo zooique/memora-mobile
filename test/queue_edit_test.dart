@@ -297,6 +297,73 @@ void main() {
   });
 
   group('界面与回执', () {
+    // 判据①（位置即下标）：条目按快照序渲染、撤回按下标而非 id。
+    // 故意让 id 序与列表序相反（id 2 排在 id 1 前面）——若实现按 id 重排，
+    // 行内文本与下标断言同时错位，变异才咬得住。
+    testWidgets('判据①：按快照序渲染，撤回发列表下标（不按 id 重排）', (
+      WidgetTester tester,
+    ) async {
+      final _QueueBridge bridge = _QueueBridge(
+        initialQueue: <Map<String, Object?>>[
+          <String, Object?>{'id': 2, 'text': '快照第一条（id 2）'},
+          <String, Object?>{'id': 1, 'text': '快照第二条（id 1）'},
+        ],
+      );
+      final BridgeConnectionController controller = await _boot(
+        tester,
+        bridge,
+        'work-1',
+      );
+      // 渲染序 = 快照序：item-0 行里必须是快照第一条的文本
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('session-queue-item-0')),
+          matching: find.text('快照第一条（id 2）'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('session-queue-item-1')),
+          matching: find.text('快照第二条（id 1）'),
+        ),
+        findsOneWidget,
+      );
+      expect(controller.activeView!.queuedInputs.first.id, 2);
+
+      // 撤第二行发 index=1：上行 `remove_queued_input` 的 index 是服务端列表下标，
+      // 若实现把 id 当地址，这里发出去的会是 0（错删另一条）
+      await tester.tap(
+        find.byKey(const ValueKey<String>('session-queue-remove-1')),
+      );
+      await tester.pump();
+      final Map<String, Object?> sent =
+          jsonDecode(bridge.sent.single) as Map<String, Object?>;
+      expect(sent['p'], <String, Object?>{'index': 1});
+    });
+
+    // 判据④（上屏之前不得放出任何编辑入口）：空队列时清空键 / 撤回键必须一起缺席，
+    // 不许出现「看得见入口、看不见队列」的窗口。
+    testWidgets('判据④：空队列不放任何编辑入口（入口与上屏同一笔）', (
+      WidgetTester tester,
+    ) async {
+      final _QueueBridge bridge = _QueueBridge();
+      await _boot(tester, bridge, 'work-1');
+
+      expect(
+        find.byKey(const ValueKey<String>('session-queued-input-bar')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('session-queue-clear')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('session-queue-remove-0')),
+        findsNothing,
+      );
+    });
+
     testWidgets('有队列时渲染每条 + 清空键；点撤回发 p.index，界面不乐观删除', (
       WidgetTester tester,
     ) async {
