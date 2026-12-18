@@ -661,6 +661,72 @@ void main() {
     );
   });
 
+  testWidgets('step_limit_reached 明示步数撞顶，不冒充失败/截断', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        _round(
+          assistantText: '（撞顶提示）',
+          status: 'complete',
+          evidence: <Object?>[
+            <String, Object?>{
+              'type': 'step_limit_reached',
+              'payload': <String, Object?>{'iteration': 120, 'limit': 120},
+            },
+          ],
+        ),
+      ),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-step-limit')),
+      findsOneWidget,
+    );
+    // 文案带内核下发的上限数字；「不是出错」必须在场——撞顶不判失败
+    expect(find.textContaining('120 步'), findsOneWidget);
+    expect(find.textContaining('不是出错'), findsOneWidget);
+    // 撞顶与截断/交付失败是不同证据：不顺手点亮另两条提示
+    expect(
+      find.byKey(const ValueKey<String>('round-output-truncated')),
+      findsNothing,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-delivery-failed')),
+      findsNothing,
+    );
+
+    // 无证据的正常轮不提示（判据只认证据，不按 status 猜）
+    await tester.pumpWidget(
+      _host(_round(assistantText: '说完了', status: 'complete')),
+    );
+    expect(
+      find.byKey(const ValueKey<String>('round-step-limit')),
+      findsNothing,
+    );
+  });
+
+  test('step_limit_reached 判据只认证据类型，缺 payload 回落通用句', () {
+    String? read(Object? payload) => stepLimitNotice(<Object?>[
+      <String, Object?>{'type': 'step_limit_reached', 'payload': payload},
+    ]);
+
+    // 正常载荷：文案带 limit 数字
+    expect(read(<String, Object?>{'iteration': 120, 'limit': 120}), contains('120 步'));
+    // payload 缺数字（旧轮 / 坏载荷）：撞顶事实仍成立，只丢数字，回落通用句
+    expect(read(<String, Object?>{'iteration': 120}), contains('步数达到上限'));
+    expect(read(null), contains('步数达到上限'));
+    // 无证据 / 非数组 / 混入坏条目：null，旧轮保持原渲染
+    expect(stepLimitNotice(null), isNull);
+    expect(stepLimitNotice('step_limit_reached'), isNull);
+    expect(
+      stepLimitNotice(<Object?>[
+        42,
+        <String, Object?>{'type': 'other'},
+      ]),
+      isNull,
+    );
+  });
+
   testWidgets('搜索失败证据从 round.evidence 接到过程区，零命中不误报', (
     WidgetTester tester,
   ) async {

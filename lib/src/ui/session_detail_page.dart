@@ -1483,6 +1483,35 @@ bool hasOutputTruncatedEvidence(Object? rawEvidence) {
   return null;
 }
 
+/// 本轮「步数撞顶」的一句人话（讲给用户，不讲给模型）。
+///
+/// 唯一判据 = 内核落盘证据 `evidence` 中的 `step_limit_reached`（payload 带
+/// `iteration` / `limit`，字面量真源在内核 `RoundEvidence`；快照裁剪只裁三键，
+/// 证据原样透传到手机）。为什么单独一条：撞顶轮仍以 `complete` 收场
+/// （incomplete 与 failed 互斥），它与 `output_truncated` 是两个因、同一
+/// 「交出了半截」档——但步数上限的语义是「模型还想继续、被步数闸掐断」，
+/// 说成截断或失败都不准，文案必须明说「不是出错」。
+///
+/// payload 缺数字（旧轮 / 坏载荷）回落通用句：撞顶事实本身仍成立，只丢数字；
+/// 空数组 / 非数组 / 缺字段一律 null（旧轮保持原渲染，不反推成「当时没撞顶」）。
+String? stepLimitNotice(Object? rawEvidence) {
+  if (rawEvidence is! List<Object?>) return null;
+  for (final Object? item in rawEvidence) {
+    if (item is! Map<String, Object?> || item['type'] != 'step_limit_reached') {
+      continue;
+    }
+    final Object? payload = item['payload'];
+    final Object? limit = payload is Map<String, Object?> ? payload['limit'] : null;
+    if (limit is int && limit > 0) {
+      return '这一轮已跑满 $limit 步（思考与工具的往返），模型还想继续但被步数上限停下，'
+          '本轮只交付到这里——不是出错。想继续可在 PC 端调大步数预算后重试。';
+    }
+    return '这一轮因步数达到上限而停下，内容没讲完——不是出错。'
+        '想继续可在 PC 端调大步数预算后重试。';
+  }
+  return null;
+}
+
 /// 截断提示文案：说清「没显示多少」，不冒充看到了全部。
 String _truncatedText(({int processEvents, int assistantLog}) counts) {
   final List<String> parts = <String>[
@@ -1646,6 +1675,10 @@ class RoundCard extends StatelessWidget {
     // 不合并也不互相压制：前者是内容没交出来，后者是交了一半。
     final ({String reason, String text})? deliveryFailure =
         deliveryFailureNotice(round['evidence']);
+    // 步数撞顶与输出截断是两个因、同一「不完整」档：各读各的证据、各占一行，
+    // 不合并也不互相压制（内核 `judgeRoundDelivery` 五档同序）；它不判失败，
+    // 故提示语明说「不是出错」。
+    final String? stepLimit = stepLimitNotice(round['evidence']);
     // 搜索失败与「零命中」靠证据载荷的 degraded 区分；只用于过程区事实提示，
     // 不改工具执行的 ok / 失败计数（那是内核 outcome 的语义，不能由展示层重判）。
     final int degradedSearchCount = degradedWebSearchCount(round['evidence']);
@@ -1875,6 +1908,30 @@ class RoundCard extends StatelessWidget {
                     '本轮回复被模型输出上限截断，内容不完整；'
                     '可调大输出上限后重试。',
                     key: const ValueKey<String>('round-output-truncated'),
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colors.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (stepLimit != null) ...<Widget>[
+            const SizedBox(height: 6),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 15,
+                  color: colors.error,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    stepLimit,
+                    key: const ValueKey<String>('round-step-limit'),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colors.error,
                       fontWeight: FontWeight.w600,
