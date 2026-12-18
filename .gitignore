@@ -22,3 +22,6 @@ ios/.symlinks/
 
 # 冒烟用自签证书（含私钥）：只在本机生成，绝不入仓
 tool/dev/certs/
+
+# 工具内部状态（会话工作目录，运行时派生，不入库；镜像主仓 .gitignore 同名规则）
+.workbuddy/
