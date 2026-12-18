@@ -177,3 +177,14 @@ String? _optionalString(Map<String, Object?> map, String key) {
   if (value is String) return value;
   throw FrameFormatException('字段 $key 必须是字符串');
 }
+
+/// 取可选的非负整数字段（缺失 = null，不是 0）。
+///
+/// 必须区分「键不在」与「值为 0」：旧宿主没有该键，调用方要退回保守判据；
+/// 新宿主写 0 是明确事实（例如「没有待裁决审批」）。
+int? _optionalNonNegativeInt(Map<String, Object?> map, String key) {
+  final value = map[key];
+  if (value == null) return null;
+  if (value is int && value >= 0) return value;
+  throw FrameFormatException('字段 $key 必须是非负整数');
+}

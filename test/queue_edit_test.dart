@@ -1,8 +1,8 @@
 // 手机端待发送队列编辑测试（2026-12-16，台账 `REMOTE-QUEUE-UI-1`）
 //
 // 契约真源（主仓宿主，S3 已落地）：
-//   - `remoteCommandParse.ts`：`remove_pending_item` 只认 `p.index`（非负整数），
-//     `clear_pending_queue` 忽略一切载荷；
+//   - `remoteCommandParse.ts`：`remove_queued_input` 只认 `p.index`（非负整数），
+//     `clear_queued_inputs` 忽略一切载荷；
 //   - `remoteCommandRouter.routeQueueEdit`：五相位恒放行、位置越界 → `stale_phase`、
 //     端口未注入 → `forbidden`、无会话 → `no_session`；
 //   - `remoteBridge`：受理**不回 ack**，改 `repushIfSubscribed()` 推一次该会话。
@@ -102,8 +102,8 @@ WireFrame _errFrame({
 
 void main() {
   group('上行帧契约', () {
-    test('remove_pending_item：cmd 封套 + p.index（宿主只认这一个载荷键）', () {
-      final String json = buildRemovePendingItemFrame(
+    test('remove_queued_input：cmd 封套 + p.index（宿主只认这一个载荷键）', () {
+      final String json = buildRemoveQueuedInputFrame(
         rid: 'r-1',
         sid: 's-1',
         index: 1,
@@ -112,37 +112,37 @@ void main() {
           jsonDecode(json) as Map<String, Object?>;
       expect(decoded['t'], 'cmd');
       expect(decoded['ch'], 'cmd');
-      expect(decoded['kind'], 'remove_pending_item');
+      expect(decoded['kind'], 'remove_queued_input');
       expect(decoded['sid'], 's-1');
       expect(decoded['p'], <String, Object?>{'index': 1});
     });
 
-    test('clear_pending_queue：不带 p（宿主忽略载荷，写空对象只会造载荷语义的假象）', () {
-      final String json = buildClearPendingQueueFrame(
+    test('clear_queued_inputs：不带 p（宿主忽略载荷，写空对象只会造载荷语义的假象）', () {
+      final String json = buildClearQueuedInputsFrame(
         rid: 'r-2',
         sid: 's-1',
       ).toWireJson();
       final Map<String, Object?> decoded =
           jsonDecode(json) as Map<String, Object?>;
-      expect(decoded['kind'], 'clear_pending_queue');
+      expect(decoded['kind'], 'clear_queued_inputs');
       expect(decoded.containsKey('p'), isFalse);
     });
 
     test('rid / sid 空、index 负数 fail-fast（宿主会判坏帧断连）', () {
       expect(
-        () => buildRemovePendingItemFrame(rid: '', sid: 's-1', index: 0),
+        () => buildRemoveQueuedInputFrame(rid: '', sid: 's-1', index: 0),
         throwsArgumentError,
       );
       expect(
-        () => buildRemovePendingItemFrame(rid: 'r-1', sid: '', index: 0),
+        () => buildRemoveQueuedInputFrame(rid: 'r-1', sid: '', index: 0),
         throwsArgumentError,
       );
       expect(
-        () => buildRemovePendingItemFrame(rid: 'r-1', sid: 's-1', index: -1),
+        () => buildRemoveQueuedInputFrame(rid: 'r-1', sid: 's-1', index: -1),
         throwsArgumentError,
       );
       expect(
-        () => buildClearPendingQueueFrame(rid: '', sid: 's-1'),
+        () => buildClearQueuedInputsFrame(rid: '', sid: 's-1'),
         throwsArgumentError,
       );
     });
@@ -222,9 +222,7 @@ void main() {
   });
 
   group('离线与连点', () {
-    testWidgets('离线点撤回：不发帧，但给出可见文案（不许静默）', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('离线点撤回：不发帧，但给出可见文案（不许静默）', (WidgetTester tester) async {
       // 不建桥 = `_client` 为 null，等价于断线；视图先由 openSession 建出来
       final BridgeConnectionController controller = BridgeConnectionController(
         store: null,
@@ -240,19 +238,17 @@ void main() {
       // 页面首帧后会自己发一次 openSession（此时 client 为 null ⇒ 只写入「还没有连上 PC」）
       await tester.pumpAndSettle();
 
-      expect(await controller.removeQueuedItem(0), isFalse);
+      expect(await controller.removeQueuedInput(0), isFalse);
       await tester.pump();
       expect(controller.activeView!.error, offlineQueueEditNotice);
       expect(find.text(offlineQueueEditNotice), findsOneWidget);
 
-      expect(await controller.clearPendingQueue(), isFalse);
+      expect(await controller.clearQueuedInputs(), isFalse);
       await tester.pump();
       expect(controller.activeView!.error, offlineQueueEditNotice);
     });
 
-    testWidgets('连点撤回：第一笔未落定前第二笔不发（只出一帧）', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('连点撤回：第一笔未落定前第二笔不发（只出一帧）', (WidgetTester tester) async {
       final _QueueBridge bridge = _QueueBridge(
         initialQueue: <Map<String, Object?>>[
           <String, Object?>{'id': 1, 'text': '第一条'},
@@ -260,21 +256,19 @@ void main() {
       );
       final controller = await _boot(tester, bridge, 'work-1');
 
-      expect(await controller.removeQueuedItem(0), isTrue);
-      expect(await controller.removeQueuedItem(0), isFalse);
+      expect(await controller.removeQueuedInput(0), isTrue);
+      expect(await controller.removeQueuedInput(0), isFalse);
       expect(bridge.sent, hasLength(1));
       expect(controller.activeView!.error, queueEditInFlightNotice);
 
       // 服务端回推即视为落定：在途标记清掉，下一次能正常发
       bridge.emit(_snapshotFrame(sid: 'work-1'));
       await tester.pump();
-      expect(await controller.clearPendingQueue(), isTrue);
+      expect(await controller.clearQueuedInputs(), isTrue);
       expect(bridge.sent, hasLength(2));
     });
 
-    testWidgets('stale 后重拉失败：失败原因不被「正在刷新…」覆盖', (
-      WidgetTester tester,
-    ) async {
+    testWidgets('stale 后重拉失败：失败原因不被「正在刷新…」覆盖', (WidgetTester tester) async {
       final _QueueBridge bridge = _QueueBridge(
         initialQueue: <Map<String, Object?>>[
           <String, Object?>{'id': 1, 'text': '第一条'},
@@ -335,7 +329,7 @@ void main() {
       expect(bridge.sent, hasLength(1));
       final Map<String, Object?> sent =
           jsonDecode(bridge.sent.single) as Map<String, Object?>;
-      expect(sent['kind'], 'remove_pending_item');
+      expect(sent['kind'], 'remove_queued_input');
       expect(sent['sid'], 'work-1');
       expect(sent['p'], <String, Object?>{'index': 0});
       // 不乐观删除：界面仍两条，等服务端回推
@@ -373,7 +367,7 @@ void main() {
 
       final Map<String, Object?> sent =
           jsonDecode(bridge.sent.single) as Map<String, Object?>;
-      expect(sent['kind'], 'clear_pending_queue');
+      expect(sent['kind'], 'clear_queued_inputs');
       expect(sent.containsKey('p'), isFalse);
     });
 

@@ -1103,7 +1103,7 @@ final class BridgeConnectionController extends ChangeNotifier
     return rid;
   }
 
-  /// 撤回排队区的一条（`cmd.kind:'remove_pending_item'`）。
+  /// 撤回排队区的一条（`cmd.kind:'remove_queued_input'`）。
   ///
   /// **不做乐观删除**：位置会随服务端变化漂移，本地先删会让越界回执（`stale_phase`）
   /// 表现为「UI 已删、快照又冒出来」。因此只把帧交给宿主，界面等
@@ -1114,7 +1114,7 @@ final class BridgeConnectionController extends ChangeNotifier
   ///
   /// @param index 位置下标（0-based，对应 [SessionView.queuedInputs] **当前顺序**）
   /// @returns 是否已把帧交给宿主（`false` 时失败原因在 [SessionView.error]）
-  Future<bool> removeQueuedItem(int index) async {
+  Future<bool> removeQueuedInput(int index) async {
     final SessionView? view = activeView;
     if (view == null) return false;
     // 连点保护：上一笔还没落定（既无 err 也无快照/回推）就不发第二帧
@@ -1134,7 +1134,7 @@ final class BridgeConnectionController extends ChangeNotifier
     // 真正「队列变了」的判断权在服务端回执，端上再写一句就成了第二套判据。
     if (index < 0 || index >= view.queuedInputs.length) return false;
     try {
-      final RemovePendingItemCommandFrame frame = buildRemovePendingItemFrame(
+      final RemoveQueuedInputCommandFrame frame = buildRemoveQueuedInputFrame(
         rid: _nextQueueEditRid('q'),
         sid: view.sid,
         index: index,
@@ -1151,14 +1151,14 @@ final class BridgeConnectionController extends ChangeNotifier
     }
   }
 
-  /// 清空整个排队区（`cmd.kind:'clear_pending_queue'`，无载荷）。
+  /// 清空整个排队区（`cmd.kind:'clear_queued_inputs'`，无载荷）。
   ///
   /// 语义与逐条撤回同一取舍：不乐观清空，等宿主回推。
   /// 空队列上点清空也照发 —— 宿主 `queueOp` 的 `clear` 在空队列上是幂等成功，
   /// 端上多做一次「假判断」只会多一条本地说法。
   ///
   /// @returns 是否已把帧交给宿主
-  Future<bool> clearPendingQueue() async {
+  Future<bool> clearQueuedInputs() async {
     final SessionView? view = activeView;
     if (view == null) return false;
     if (_pendingQueueEditRids.isNotEmpty) {
@@ -1173,7 +1173,7 @@ final class BridgeConnectionController extends ChangeNotifier
       return false;
     }
     try {
-      final ClearPendingQueueCommandFrame frame = buildClearPendingQueueFrame(
+      final ClearQueuedInputsCommandFrame frame = buildClearQueuedInputsFrame(
         rid: _nextQueueEditRid('c'),
         sid: view.sid,
       );
@@ -1575,6 +1575,17 @@ final class BridgeConnectionController extends ChangeNotifier
     // 派发清单 / 在跑集合与列表同批到达：一起落、一起被下一次列表覆盖（不另存副本）。
     dispatchedSessions = list.dispatchedSessions;
     runningSessionIds = list.runningIds.toSet();
+    // 列表行带宿主的确切待裁决数（`pendingConfirmCount`）：0 就是「一条都没了」。
+    // 这是审批卡在 PC 端被裁决后手机侧唯一能收到的证据——status 增量只带内核四值相位，
+    // 说不出「还有没有待裁决」，所以清卡不能靠它（见 `_onFrame` 的相位分支注释）。
+    final SessionView? view = activeView;
+    if (view != null) {
+      for (final SessionSummary item in sessions) {
+        if (item.sessionId != view.sid) continue;
+        if (item.pendingConfirmCount == 0) view.attention.clear();
+        break;
+      }
+    }
   }
 
   /// 局部更新某会话的待审批数（提醒到达 / 裁决完成时用；不重拉整张列表）。
@@ -1651,9 +1662,6 @@ final class BridgeConnectionController extends ChangeNotifier
         // 只保证角标「亮」，不猜数量：宿主 attention 帧无 count，覆盖会把准确值改坏
         // （精确值来自列表刷新 / 快照里的 pendingConfirmCount）
         _setPendingCount(attention.sid, 1, onlyIfZero: true);
-      case StatusDeltaFrame status when status.phase != 'confirm-pending':
-        // 相位离开待审批 ⇒ 该项已裁决 / 已失效（与宿主同一判据，不自己猜 requestId）
-        _setPendingCount(status.sid, 0);
       default:
         break;
     }
@@ -1668,7 +1676,14 @@ final class BridgeConnectionController extends ChangeNotifier
         _applyPauseFacts(view, status.state);
         // 相位离开 waiting(ask) 时宿主下发空 questions ⇒ 提问卡随帧消失
         view.questions = List<PendingQuestion>.of(status.questions);
-        if (status.phase != 'confirm-pending') view.attention.clear();
+        // status 增量的 `phase` 是**内核 `TurnState` 四值**（`idle` / `running` / `waiting` /
+        // `settled`），宿主五值 `RemotePhase` 的 `confirm-pending` 根本不在其中——拿
+        // `!= 'confirm-pending'` 判「审批已裁决」条件恒真，会把还在等裁决的卡在跑一轮的中途清掉。
+        // 收场 / 空闲是唯一能自证的两种相位（没有活轮次就没有待裁决），其余一律保留卡片；
+        // 裁决完成后的清卡证据由快照 / 列表的 `pendingConfirmCount === 0` 给出。
+        if (status.phase == 'settled' || status.phase == 'idle') {
+          view.attention.clear();
+        }
       case UserMessageDeltaFrame message when message.sid == view.sid:
         // 轮锚确立即上屏用户气泡（不等任务结束）；幂等合并，收场快照仍整体覆盖
         view.rounds = mergeUserMessage(
@@ -1788,8 +1803,16 @@ final class BridgeConnectionController extends ChangeNotifier
     // 其余相位保守保留——审批卡的增删由 `attention` 帧与 status 增量维护（后者比的是五值
     // `RemotePhase`，见上方 `ConfirmAttentionFrame` 分支）；用户误点已被处理的旧卡时，
     // 宿主回的错误码会给出可见反馈，比「卡凭空消失」可诊断。
+    //
+    // 有了宿主下发的确切计数（`pendingConfirmCount`，新宿主恒写含 0）就不必再靠相位反推：
+    // 读到 0 = 可以精确清卡；读到正数只校角标，不凭空造卡（造卡需要 requestId，快照里没有）。
+    // 旧宿主没有该键（null）才退回相位判据——把 null 当 0 会在旧宿主上误清活卡。
     final String snapshotPhase = snapshot.phase;
-    if (snapshotPhase == 'settled' || snapshotPhase == 'idle') {
+    final int? pendingConfirmCount = snapshot.pendingConfirmCount;
+    if (pendingConfirmCount != null) {
+      if (pendingConfirmCount == 0) view.attention.clear();
+      _setPendingCount(view.sid, pendingConfirmCount);
+    } else if (snapshotPhase == 'settled' || snapshotPhase == 'idle') {
       view.attention.clear();
     }
     view.error = null;

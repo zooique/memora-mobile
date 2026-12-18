@@ -19,6 +19,7 @@ final class SnapshotFrame extends WireFrame {
     required this.queuedInputs,
     required this.rounds,
     required this.questions,
+    this.pendingConfirmCount,
   });
 
   /// 从 `evt` 封套构造；缺字段即抛 [FrameFormatException]。
@@ -40,6 +41,11 @@ final class SnapshotFrame extends WireFrame {
       // 提问随 TurnState.waiting 携带（宿主 protocol.ts.PendingQuestionDto）；
       // 缺失 / 非数组视为「无提问」，不是错误——绝大多数相位本来就没有该键
       questions: parseQuestions(state),
+      // 待裁决审批数：新宿主恒写（含 0），旧宿主没有该键 ⇒ null
+      pendingConfirmCount: _optionalNonNegativeInt(
+        payload,
+        'pendingConfirmCount',
+      ),
     );
   }
 
@@ -66,7 +72,7 @@ final class SnapshotFrame extends WireFrame {
   /// 字段真源：宿主 `shared/protocol.ts` 的 `QueuedInputView`。
   ///
   /// ⚠️ `id` 是**会话内递增序号、重启归零**，不是跨设备地址：上行撤回走**位置索引**
-  /// （`remove_pending_item` 的 `index` 即本表下标），拿 id 当地址在旧快照上必然错位。
+  /// （`remove_queued_input` 的 `index` 即本表下标），拿 id 当地址在旧快照上必然错位。
   final List<QueuedInputItem> queuedInputs;
 
   /// 轮次列表（已由宿主 `remoteSnapshotTrim` 裁剪）；字段级模型待 golden fixture 后再补。
@@ -76,6 +82,17 @@ final class SnapshotFrame extends WireFrame {
   ///
   /// 快照是提问卡的**唯一可靠来源**：status 增量也可能携带，但重连 / 收场只保证快照。
   final List<PendingQuestion> questions;
+
+  /// 该会话当前待裁决的审批数（`null` = 旧宿主没这个字段，不是 0）。
+  ///
+  /// 字段真源：宿主 `remoteBridgeProtocol.SnapshotPayload.pendingConfirmCount`
+  /// （真源是 `ConfirmCoordinator.pendingSnapshot().count`，桥只转述）。
+  ///
+  /// 为什么必须区分 `null` 与 `0`：清旧审批卡只有两种可靠判据——相位已 `settled` / `idle`
+  /// （旧兜底），或宿主直接告诉你「现在一条待裁决都没有」。新宿主恒写该键（含 0），
+  /// 所以 `0` 本身就是「可以清」的证据；旧宿主没有该键（`null`）只能退回相位判据，
+  /// 把 `null` 当 0 会在旧宿主上误清活卡。
+  final int? pendingConfirmCount;
 }
 
 /// 下行错误帧（`t:"err"`）；`ch` 必带（§6.1 / §6.5）。

@@ -311,7 +311,7 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
   ///
   /// PC 默认档的「运行中回车」进入宿主下一轮排队队列，收场后自动开新轮；远程 `send`
   /// 在 running 相位仍回 `busy`。手机已有该队列的读面、单条撤回与清空
-  /// （`queuedInputs` / `QueueDeltaFrame` / `remove_pending_item` / `clear_pending_queue`），
+  /// （`queuedInputs` / `QueueDeltaFrame` / `remove_queued_input` / `clear_queued_inputs`），
   /// 但没有向它追加条目的入队帧。因此这里**不能**把 interject 改名成 send，
   /// 也不能在手机本地另排一份（两份队列会对同一条文本重复发轮）。
   /// 其余可新轮的相位仍走普通 `send`；空文本在运行中由停止键占位，不会落到这里。
@@ -812,8 +812,8 @@ class _SessionDetailPageState extends State<SessionDetailPage> {
               items: view.queuedInputs,
               // 只发帧，不做本地删除：真源是服务端的队列回推（见组件注释判据②）
               onRemove: (int index) =>
-                  unawaited(widget.controller.removeQueuedItem(index)),
-              onClear: () => unawaited(widget.controller.clearPendingQueue()),
+                  unawaited(widget.controller.removeQueuedInput(index)),
+              onClear: () => unawaited(widget.controller.clearQueuedInputs()),
             ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: _input,
@@ -996,7 +996,7 @@ class _PhaseBar extends StatelessWidget {
 ///
 /// 判据来自台账 `REMOTE-QUEUE-UI-1`：
 ///  ① **位置即下标**：条目不重排、不排序，`index` 直接是列表下标——与上行
-///     `remove_pending_item` 的 `index` 同一序（拿 `id` 当地址在旧快照上必然错位）；
+///     `remove_queued_input` 的 `index` 同一序（拿 `id` 当地址在旧快照上必然错位）；
 ///  ② 撤回 / 清空**成功后以服务端回推为准**：本组件不做乐观删除，点完按钮界面不变，
 ///     等 `delta.p.kind:'queue'`（或快照）覆盖——否则 `stale_phase` 时会出现
 ///     「UI 已删、快照又冒出来」；

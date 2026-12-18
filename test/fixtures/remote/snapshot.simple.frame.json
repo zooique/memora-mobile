@@ -33,6 +33,7 @@
     ],
     "pendingQueue": [
       "q-item-1"
-    ]
+    ],
+    "pendingConfirmCount": 0
   }
 }
