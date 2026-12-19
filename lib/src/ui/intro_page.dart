@@ -23,8 +23,10 @@ const String _REPO_URL = 'https://github.com/zooique/memora-mobile';
 const String _RELEASES_URL =
     'https://github.com/zooique/memora-mobile/releases';
 
-/// 最低宿主插件版本：0.14.0 及更早没有「远程控制」设置页，配对入口不存在的版本不能作最低要求。
-const String _MIN_PLUGIN_VERSION = '0.15.0';
+/// 最低宿主插件版本：0.15.0 起才有「远程控制」入口，但 0.3.0 的排队编辑命令改用新词根
+/// （`remove_queued_input` / `clear_queued_inputs`）与快照 `pendingConfirmCount` 恒写均自宿主
+/// 0.16.0 起，低于该版本会出现队列编辑被拒与审批卡清理精度降级；双仓同版配套口径，故取 0.16.0。
+const String _MIN_PLUGIN_VERSION = '0.16.0';
 
 /// App 介绍页（无外部依赖：纯静态文案 + 剪贴板复制）。
 class IntroPage extends StatelessWidget {
@@ -73,8 +75,8 @@ class IntroPage extends StatelessWidget {
                   const SizedBox(height: 8),
                   Text(
                     '本 App 不能单独使用：PC 的 VS Code 里必须先装 memora 插件，'
-                    '且版本 ≥ $_MIN_PLUGIN_VERSION（带「远程控制」入口的首个版本）。'
-                    '低于这个版本没有配对页，手机连不上。',
+                    '且版本 ≥ $_MIN_PLUGIN_VERSION（与本 App 同批发布的配套版本）。'
+                    '低于这个版本时部分功能不兼容，请先升级插件。',
                     style: text.bodyMedium,
                   ),
                   const SizedBox(height: 8),

@@ -2,7 +2,7 @@
 ///
 /// 为什么要锁这四条：介绍页是发版首屏的「用户能不能跑起来」说明面——
 ///   - 入口唯一（设置页「说明」卡片），不许再长出第二个并列说明入口；
-///   - 插件版本要求（≥ 0.15.0）必须真的在屏上，否则用户装完连不上却不知道缺什么；
+///   - 插件版本要求（≥ 0.16.0）必须真的在屏上，否则用户装完连不上却不知道缺什么；
 ///   - 地址复制是唯一可操作的交付（本仓无 `url_launcher`），写错 URL 等于给错门牌；
 ///   - 返回路径要正常，不能把用户困在介绍页。
 library;
@@ -44,8 +44,8 @@ void main() {
     await _openIntro(tester);
     // 进入的是介绍页，不是并列的第二个说明面。
     expect(find.text('关于 memora 手机端'), findsOneWidget);
-    // 发版硬门槛：插件版本 ≥ 0.15.0 必须出现在屏上。
-    expect(find.textContaining('≥ 0.15.0'), findsWidgets);
+    // 发版硬门槛：插件版本 ≥ 0.16.0 必须出现在屏上。
+    expect(find.textContaining('≥ 0.16.0'), findsWidgets);
     // 用途与配对步骤的要素都在（说明「手机是遥控器」且要先在 PC 生成连接串）。
     expect(find.textContaining('遥控器'), findsOneWidget);
     expect(find.textContaining('远程控制'), findsWidgets);
