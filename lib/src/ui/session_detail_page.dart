@@ -1212,9 +1212,20 @@ class _QuestionCardState extends State<QuestionCard> {
     super.dispose();
   }
 
-  /// 收集答案：自定义输入优先，否则用所选选项。
+  /// 本题是否提供自由输入口（ASK-ALLOWCUSTOM-ALIGN-1）。
+  ///
+  /// 真源 = `ask_user` 工具声明：`allowCustom` 默认 false ⇒ 有选项时只接受点选；
+  /// `options` 为空时天然只能自由输入。PC 端同一判据（askDockView 的 acceptsCustom，
+  /// 非自由输入题把输入框锁成只读 + maxLength 0），两端必须一致。
+  bool _allowsFreeText(int index) {
+    final PendingQuestion q = widget.questions[index];
+    return q.options.isEmpty || q.allowCustom;
+  }
+
+  /// 收集答案：允许自由输入的题自定义输入优先、否则用所选选项；只接受点选的题只认选项。
   List<String> _collect() {
     return List<String>.generate(widget.questions.length, (int index) {
+      if (!_allowsFreeText(index)) return _selected[index];
       final String custom = _custom[index].text.trim();
       return custom.isNotEmpty ? custom : _selected[index];
     });
@@ -1279,13 +1290,26 @@ class _QuestionCardState extends State<QuestionCard> {
                                 ),
                             ],
                           ),
-                        // 始终提供自由输入：与 PC 端同口径（选项之外总能直接作答；
-                        // 按 allowCustom 隐藏会让「只能选 A/B」变成假限制）
-                        TextField(
-                          controller: _custom[index],
-                          decoration: const InputDecoration(hintText: '输入回答'),
-                          onChanged: (String _) => setState(() {}),
-                        ),
+                        // 自由输入口：无选项时天然自由输入；有选项时看 allowCustom
+                        // （默认 false ⇒ 只接受点选）。旧注释「与 PC 端同口径，选项之外总能
+                        // 直接作答」是假事实——PC 端恰恰是锁住输入框的，见 _allowsFreeText。
+                        if (_allowsFreeText(index))
+                          TextField(
+                            controller: _custom[index],
+                            decoration: const InputDecoration(
+                              hintText: '输入回答',
+                            ),
+                            onChanged: (String _) => setState(() {}),
+                          )
+                        else
+                          // 只接受点选：不给输入框，也不假装能自填（留一行说明为什么没有）
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              '本题只能从上方选项里选',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ),
                         if (index != widget.questions.length - 1)
                           const Divider(),
                       ],

@@ -38,12 +38,13 @@ Widget _host(
 PendingQuestion _question(
   int index, {
   List<String> options = const <String>[],
+  bool allowCustom = true,
 }) {
   return PendingQuestion(
     slot: 'slot-$index',
     question: '问题 $index',
     options: options,
-    allowCustom: true,
+    allowCustom: allowCustom,
   );
 }
 
@@ -80,7 +81,7 @@ void main() {
     // 关键回归：initState 不再抛异常（曾整页冻结）
     expect(tester.takeException(), isNull);
     expect(find.text('PC 端在等你回答'), findsOneWidget);
-    // 选项之外始终有输入框：不能出现「只能选 A/B」的假限制
+    // allowCustom=true ⇒ 选项之外还有输入框（不是「只能选 A/B」的假限制）
     expect(find.byType(TextField), findsOneWidget);
 
     // 未作答时提交按钮禁用
@@ -101,6 +102,56 @@ void main() {
           .onPressed,
       isNotNull,
     );
+  });
+
+  testWidgets('ASK-ALLOWCUSTOM-ALIGN-1：allowCustom=false + 有选项 ⇒ 只认点选（无输入框、提交不自填）', (
+    WidgetTester tester,
+  ) async {
+    List<String>? submitted;
+    await tester.pumpWidget(
+      _host(
+        <PendingQuestion>[
+          _question(1, options: <String>['A. 甲', 'B. 乙'], allowCustom: false),
+        ],
+        onSubmit: (List<String> answers) => submitted = answers,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    // 与 PC 端同判据：不给输入框，也不留「能自填」的假象
+    expect(find.byType(TextField), findsNothing);
+    expect(find.text('本题只能从上方选项里选'), findsOneWidget);
+    expect(_submitEnabled(tester), isFalse);
+
+    await tester.tap(find.text('B. 乙'));
+    await tester.pump();
+    expect(_submitEnabled(tester), isTrue);
+
+    await tester.tap(find.text('提交回答'));
+    await tester.pump();
+    // 答案就是所选选项本身（不是输入框残留文本）
+    expect(submitted, <String>['B. 乙']);
+  });
+
+  testWidgets('ASK-ALLOWCUSTOM-ALIGN-1 反向：allowCustom=false 但无选项 ⇒ 仍可自由输入', (
+    WidgetTester tester,
+  ) async {
+    List<String>? submitted;
+    await tester.pumpWidget(
+      _host(
+        <PendingQuestion>[_question(1, allowCustom: false)],
+        onSubmit: (List<String> answers) => submitted = answers,
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(find.text('本题只能从上方选项里选'), findsNothing);
+
+    await tester.enterText(find.byType(TextField), '甲方案更好');
+    await tester.pump();
+    expect(_submitEnabled(tester), isTrue);
+    await tester.tap(find.text('提交回答'));
+    await tester.pump();
+    expect(submitted, <String>['甲方案更好']);
   });
 
   testWidgets('多题：卡片限高、题目区内部滚动、提交按钮始终可点', (WidgetTester tester) async {
