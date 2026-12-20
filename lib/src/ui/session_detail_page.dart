@@ -1302,11 +1302,12 @@ class _QuestionCardState extends State<QuestionCard> {
                             onChanged: (String _) => setState(() {}),
                           )
                         else
-                          // 只接受点选：不给输入框，也不假装能自填（留一行说明为什么没有）
+                          // 只接受点选：不给输入框，也不假装能自填。
+                          // 措辞是引导（该做什么）而非限制，与 PC 端占位同一口吻（ASK-PLACEHOLDER-TONE-1）
                           Padding(
                             padding: const EdgeInsets.only(top: 4),
                             child: Text(
-                              '本题只能从上方选项里选',
+                              '点选上方选项即可作答',
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ),

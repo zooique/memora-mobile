@@ -119,7 +119,8 @@ void main() {
     expect(tester.takeException(), isNull);
     // 与 PC 端同判据：不给输入框，也不留「能自填」的假象
     expect(find.byType(TextField), findsNothing);
-    expect(find.text('本题只能从上方选项里选'), findsOneWidget);
+    // 引导口吻，不是「只能…」的限制口吻（与 PC 端占位同口径，ASK-PLACEHOLDER-TONE-1）
+    expect(find.text('点选上方选项即可作答'), findsOneWidget);
     expect(_submitEnabled(tester), isFalse);
 
     await tester.tap(find.text('B. 乙'));
@@ -144,7 +145,7 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.byType(TextField), findsOneWidget);
-    expect(find.text('本题只能从上方选项里选'), findsNothing);
+    expect(find.text('点选上方选项即可作答'), findsNothing);
 
     await tester.enterText(find.byType(TextField), '甲方案更好');
     await tester.pump();
