@@ -84,11 +84,16 @@ description: 手机端 memora-mobile（Flutter · 仅 Android APK）的 GitHub R
 2. run：`gh run list --branch vX.Y.Z` → `gh run view <id>` conclusion = success（失败先分类：门禁/构建红 → 删 tag 重打（删前先核 Release 未生成）；出口红 → 见主仓 host-release「仅补发」概念，本仓目前无补发入口，只能 bump）。
 3. **残留边界不因发版消失**（方案 §六）：Release 说明与收据不得暗示「后台存活 / 审批卡真机闭环 / 断线增量恢复」已支持。
 
-### Step 6：发版后订正
+### Step 6：发版后订正（收据 + 台账归档三件套）
+
+> 参考主仓「版本索引 ↔ 归档表 ↔ 台账条目」一致性闸的机制精神；本仓不新造归档目录
+> （`.trae/rules/ledger-release.md` §2），三件套的本地落点 = **§8.1 版本索引行 + §8.x 收据 + project_memory 批次条目**，缺一即归档断裂。
 
 1. 收据补记「产物已核验」段（照 §8.7 文末先例：published_at / asset 字节数 / sha256 双处一致 / run id 与 head_sha / 耗时；证据来源 = GitHub API 本机实读）。
-2. 项目记忆 `project_memory.md` 落批次条目（落地批次同批入账，见 `.trae/rules/ledger-release.md` §1）。
-3. 提交（conventional commits，逐文件 `git add`，禁 `-A` / `commit -a`）；推送按用户节奏，发版收尾的记账提交默认只提交不推送。
+2. **§8.1 版本 / tag / Release 表追加本版一行**（方案 §8.3 明文规定「后续每发一版，在 §8.1 追加一行」——收据小节与索引行是**两个动作**，只写收据必漏索引，0.3.1 实踩）；顺带核对表下 bullet 的 `pubspec.yaml 当前 =` 陈述是否仍与 `pubspec.yaml` 实读一致（0.3.1 实踩：停在 `0.2.2+3` 两个版本没跟上）。
+3. 项目记忆 `project_memory.md` 落批次条目（落地批次同批入账，见 `.trae/rules/ledger-release.md` §1）。
+4. **三件套一致性核对**：同版本号在 §8.1 行、§8.x 收据标题、project_memory 批次条目三处齐备且字段互洽（sha256 / run id / tag commit 三处同值）——对应主仓 hygiene「版本索引三方一致」判据的本地形态。
+5. 提交（conventional commits，逐文件 `git add`，禁 `-A` / `commit -a`）；推送按用户节奏，发版收尾的记账提交默认只提交不推送。
 
 ## 已知坑（对抗式核查清单）
 
@@ -101,4 +106,4 @@ description: 手机端 memora-mobile（Flutter · 仅 Android APK）的 GitHub R
 
 ## 验收门槛
 
-GitHub Release 存在 + asset `memora-mobile-X.Y.Z.apk` 已上传且 sha256 双处一致 + run conclusion = success + 收据 §8.x 字段齐全（含产物核验补记）+ `check_all` 绿（收据 head 对得上）+ CHANGELOG 无 Unreleased 残留 + 三方版本一致 + 项目记忆批次条目在册 = 完成。
+GitHub Release 存在 + asset `memora-mobile-X.Y.Z.apk` 已上传且 sha256 双处一致 + run conclusion = success + 收据 §8.x 字段齐全（含产物核验补记）+ **归档三件套齐备**（§8.1 版本索引行 / §8.x 收据 / project_memory 批次条目，同版字段互洽）+ `check_all` 绿（收据 head 对得上）+ CHANGELOG 无 Unreleased 残留 + 三方版本一致 = 完成。
