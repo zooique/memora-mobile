@@ -10,11 +10,11 @@
 ///   - 路径判据（`..` / 隐藏段 / 越界）全在宿主，本页只把用户点到的层级拼成相对路径。
 library;
 
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../contract/frame.dart';
 import 'connection_controller.dart';
+import 'selectable_markdown.dart';
 
 /// 文件页（同一组件两用：`root == null` 列根名称，否则列该根下 `path` 目录）。
 class FilesPage extends StatefulWidget {
@@ -357,7 +357,9 @@ class _FileViewPageState extends State<FileViewPage> {
             ),
           ),
         if (_isMarkdown)
-          MarkdownBody(data: file.text, selectable: true)
+          // 长按复制走本仓选区层（`SelectableMarkdown`），不用包的 selectable：
+          // 后者是 legacy `flutter/material` 链路，长按会整屏糊成白面（见该组件顶部注释）。
+          SelectableMarkdown(data: file.text)
         else
           SelectableText(
             file.text,

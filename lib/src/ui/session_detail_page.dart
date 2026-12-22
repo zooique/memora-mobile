@@ -12,7 +12,6 @@ library;
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'process_detail_model.dart';
@@ -27,6 +26,7 @@ import 'dispatch_cards.dart';
 import 'dispatch_session_card.dart';
 // 改动清单点击 → 文件预览（同一套只读文件面，root 固定 0 = 主工作区）
 import 'files_page.dart';
+import 'selectable_markdown.dart';
 
 /// 停止键的**相位**判据（唯一真源 = 订阅来的 `view.phase`）。
 ///
@@ -1838,7 +1838,9 @@ class RoundCard extends StatelessWidget {
           if (assistantSegments.isNotEmpty) ...<Widget>[
             const SizedBox(height: 6),
             // 助手正文走 Markdown 渲染（对齐 PC webview）：粗体 / 列表 / 代码块不再裸着显示
-            // `**` 星号。selectable=true 保留系统长按复制菜单——不因渲染富文本丢掉复制能力。
+            // `**` 星号。长按复制由 `SelectableMarkdown` 里的 `material_ui` 选区层承载——
+            // **不能**用包的 `selectable: true`：那条链路是 legacy `flutter/material`，
+            // 长按会整屏糊成白面（根因见该组件顶部注释）。
             // 样式说明：不传 styleSheet。markdown_plus 的 MarkdownStyleSheet.fromTheme
             // 收 SDK `flutter/material` 的 ThemeData，与本仓 `material_ui` 的同名类型不同源
             // （实测类型错误），手造整套 styleSheet 又是第二份样式真源——故走包默认主题。
@@ -1868,10 +1870,7 @@ class RoundCard extends StatelessWidget {
                           index++
                         ) ...<Widget>[
                           if (index > 0) const SizedBox(height: 10),
-                          MarkdownBody(
-                            data: assistantSegments[index],
-                            selectable: true,
-                          ),
+                          SelectableMarkdown(data: assistantSegments[index]),
                         ],
                       ],
                     ),
@@ -1888,10 +1887,7 @@ class RoundCard extends StatelessWidget {
                     index++
                   ) ...<Widget>[
                     if (index > 0) const SizedBox(height: 10),
-                    MarkdownBody(
-                      data: assistantSegments[index],
-                      selectable: true,
-                    ),
+                    SelectableMarkdown(data: assistantSegments[index]),
                   ],
                 ],
               ),
