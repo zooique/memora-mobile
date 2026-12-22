@@ -39,6 +39,19 @@ class MemoraMobileApp extends StatelessWidget {
       title: 'memora',
       // 调试角标在真机验收时会遮挡内容，默认关掉。
       debugShowCheckedModeBanner: false,
+      // 系统文案（选区工具栏「复制 / 全选」、日期格式、无障碍朗读）跟随系统语言。
+      // 不挂这些代理时 MaterialApp 只有 `DefaultMaterialLocalizations`（纯英文），
+      // 中文机上长按正文也只能看到 `Copy / Select all`。
+      //
+      // 取的是 `material_ui` 自己那份 `GlobalMaterialLocalizations`（它内部已含
+      // widgets / cupertino 两个 delegate），**不能**换成 `flutter_localizations`
+      // 的旧版：那版产出的是 legacy `package:flutter/material.dart` 的
+      // `MaterialLocalizations`，与本仓 `material_ui` 的类型同名不同源，
+      // 挂上去等于没挂（白遮罩那条 bug 就是同名不同源造成的）。
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      // UI 文案是硬编码中文，故 zh 排第一：系统语言是中文时落到 zh-CN；
+      // 系统语言非中文时按 Flutter 的 locale 解析规则回落到 en-US。
+      supportedLocales: const <Locale>[Locale('zh', 'CN'), Locale('en', 'US')],
       theme: ThemeData(
         // 种子色决定整套 Material 3 配色；后续换肤只改这一处。
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF4C6FFF)),

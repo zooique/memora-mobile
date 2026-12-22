@@ -5,9 +5,23 @@
 
 ## 未发版
 
+### 变更
+
+- **系统文案挂本地化代理，中文机不再出英文按钮**：根 `MaterialApp`（`lib/src/ui/app.dart`）
+  补 `localizationsDelegates: GlobalMaterialLocalizations.delegates` 与
+  `supportedLocales: [zh-CN, en-US]`（zh 排第一）。此前树里只有
+  `DefaultMaterialLocalizations`（纯英文），长按正文弹出的选区工具栏只能是
+  `Copy / Select all`，日期与无障碍朗读文案同理。delegates 取 `material_ui`
+  自己那份，**不是** `flutter_localizations` 的旧版——旧版产的是 legacy
+  `flutter/material` 的 `MaterialLocalizations`，同名不同源，挂上去等于没挂
+  （与白遮罩同一个坑）。补 `test/localizations_test.dart` 两条守卫（zh 下
+  `copyButtonLabel` / `selectAllButtonLabel` 为「复制 / 全选」；根 MaterialApp
+  挂的是 material_ui 的代理且 zh-CN 排第一）。
+
 ### 修复
 
-- **正文长按选区不再糊整屏白遮罩**（`9235fe0`）：助手正文与 Markdown 文件预览此前用
+- **正文长按选区不再糊整屏白遮罩**（`9235fe0`，真机实测通过 2026-12-22 / 小米 13
+  Android 17）：助手正文与 Markdown 文件预览此前用
   `MarkdownBody(selectable: true)`——它内部是 legacy `flutter/material` 的 `SelectableText`，
   选区工具栏要的 `MaterialLocalizations` 在本仓 `material_ui` 的树里不存在，长按即抛
   `No MaterialLocalizations found`，选区浮层整片渲染成 `ErrorWidget`（release 底色
