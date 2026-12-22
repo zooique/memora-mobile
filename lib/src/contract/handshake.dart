@@ -281,6 +281,10 @@ final class SessionSummary {
   final String? origin;
 
   /// 最近一轮结果（`completed` / `interrupted` / `unsettled`；未知值透传）。
+  ///
+  /// 内核的 `pending` **不下发**（缺省即「正在跑 / 查不到」）：结局在收场前不存在，
+  /// 下发会把未收场的轮说成「未收场」并让它看上去是上一轮的结论
+  /// （`SESSION-TILE-OUTCOME-STALE-1`）。
   final String? lastOutcome;
 
   /// 该会话当前待裁决的审批数（0 / 缺省 = 没有待审批）。

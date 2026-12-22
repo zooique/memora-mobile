@@ -164,6 +164,119 @@ void main() {
       expect(attempts, 1);
     });
 
+    test('运行期断线 → 不碰任何控件也自行回到「已连接」', () async {
+      // MOBILE-RECONNECT-DESKTOP-1：桌面版没有 AppLifecycleState.resumed，
+      // 断线若只等用户点重连，宿主重启一次客户端就永久停在「连接失败」。
+      await store.saveFromLink(
+        PairingLink.parse(buildLink()),
+        deviceName: 'phone',
+      );
+      final List<_Bridge> created = <_Bridge>[];
+      int attempts = 0;
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: store,
+        autoRetryDelay: const Duration(milliseconds: 20),
+        autoRetryAttempts: 3,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts += 1;
+              final _Bridge bridge = _Bridge(failOpen: attempts == 2);
+              created.add(bridge);
+              return bridge;
+            },
+      );
+      addTearDown(controller.dispose);
+
+      await controller.loadSaved(autoConnect: true);
+      expect(controller.status, BridgeConnectionStatus.connected);
+      expect(attempts, 1);
+
+      // 宿主进程被杀 = 帧流 onError
+      created.single.breakLink(const SocketException('link closed'));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.status, BridgeConnectionStatus.failed);
+
+      // 第 2 次尝试也断（failOpen），要能继续排第 3 次直到连上
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(attempts, 3);
+      expect(controller.status, BridgeConnectionStatus.connected);
+    });
+
+    test('自动重试窗口内已由用户连上 → 定时器到点不得再重连（不重建刚建好的连接）', () async {
+      await store.saveFromLink(
+        PairingLink.parse(buildLink()),
+        deviceName: 'phone',
+      );
+      int attempts = 0;
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: store,
+        autoRetryDelay: const Duration(milliseconds: 400),
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts += 1;
+              return _Bridge(failOpen: attempts == 1);
+            },
+      );
+      addTearDown(controller.dispose);
+
+      await controller.loadSaved(autoConnect: true);
+      expect(controller.status, BridgeConnectionStatus.failed);
+      // 断线/失败后重试已排上（400ms），用户在窗口内自己点了重连并成功
+      await controller.reconnect(userInitiated: true);
+      expect(controller.status, BridgeConnectionStatus.connected);
+      expect(attempts, 2);
+
+      // 定时器到点：状态已 connected ⇒ 必须跳过，否则会把这条好连接关掉重建
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(attempts, 2);
+      expect(controller.status, BridgeConnectionStatus.connected);
+    });
+
+    test('自动重试有次数上限：连不上就停手，不打无限重连', () async {
+      await store.saveFromLink(
+        PairingLink.parse(buildLink()),
+        deviceName: 'phone',
+      );
+      int attempts = 0;
+      final BridgeConnectionController controller = BridgeConnectionController(
+        store: store,
+        autoRetryDelay: const Duration(milliseconds: 10),
+        autoRetryAttempts: 2,
+        sessionFactory:
+            ({
+              required String host,
+              required int port,
+              required PairingProfile profile,
+              required String? passcode,
+            }) {
+              attempts += 1;
+              return _Bridge(failOpen: true);
+            },
+      );
+      addTearDown(controller.dispose);
+
+      await controller.loadSaved(autoConnect: true);
+      // 首次 1 次 + 上限 2 次自动重试 = 3，之后不再发起
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(attempts, 3);
+      expect(controller.status, BridgeConnectionStatus.failed);
+
+      // 用户显式点重连 = 自愈预算归零，可以再试一轮
+      await controller.reconnect(userInitiated: true);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(attempts, 6);
+    });
+
     test('awaitingFirstPairing：首配成功后为 false，失败后仍为 true', () async {
       final BridgeConnectionController okController =
           BridgeConnectionController(
@@ -284,4 +397,7 @@ final class _Bridge implements RemoteBridge {
 
   @override
   void sendRaw(String jsonText) => throw UnimplementedError();
+
+  /// 模拟运行期 socket 断掉：往帧流里塞一个错误（控制器 onError → 连接失败）。
+  void breakLink(Object error) => _frames.addError(error);
 }

@@ -103,6 +103,10 @@ String _humanTime(String iso) {
 /// 取值真源 = 宿主 `lastOutcome`；未知取值不显示（不猜、不新增枚举）。
 /// 刻意不造「进行中」：`SessionSummary` 没有相位字段，那个事实只在订阅后的
 /// `SessionView.phase` 里——用上一轮结果冒充当前状态就是假事实。
+///
+/// 三值而非四值（`SESSION-TILE-OUTCOME-STALE-1`）：内核 `RoundStatus` 的 `pending`
+/// **不下发**（宿主 `toLastOutcome` 返回 undefined），因为「上一轮结局」在收场前不存在；
+/// PC 侧有实时活跃度能压过 lastOutcome，手机侧没有活跃度源，只能靠不下发保持诚实。
 (String, Color)? _outcomeLabel(String? outcome, ColorScheme colors) {
   return switch (outcome) {
     'completed' => ('已完成', colors.primary),

@@ -275,7 +275,7 @@ class _SettingsPageState extends State<SettingsPage> {
                       OutlinedButton(
                         onPressed: busy || controller.profile == null
                             ? null
-                            : () => controller.reconnect(),
+                            : () => controller.reconnect(userInitiated: true),
                         child: const Text('重新连接'),
                       ),
                       TextButton(

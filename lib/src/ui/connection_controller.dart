@@ -302,6 +302,7 @@ final class BridgeConnectionController extends ChangeNotifier
     this.endpointAttemptTimeout = _defaultEndpointAttemptTimeout,
     @visibleForTesting this.endpointTotalBudget = _defaultEndpointTotalBudget,
     @visibleForTesting this.autoRetryDelay = const Duration(seconds: 2),
+    @visibleForTesting this.autoRetryAttempts = 3,
     @visibleForTesting this.answerAckTimeout = const Duration(seconds: 6),
   }) : _sessionFactory = sessionFactory ?? _buildBridgeClient;
 
@@ -331,13 +332,22 @@ final class BridgeConnectionController extends ChangeNotifier
   @visibleForTesting
   final Duration endpointTotalBudget;
 
-  /// 启动自动重连失败后的重试延迟（只重试一次；测试可缩短为毫秒级）。
+  /// 启动 / 断线后的自动重连重试延迟（有限次；测试可缩短为毫秒级）。
   ///
   /// 为什么需要：Android 冷启动瞬间 Wi-Fi 可能尚未就绪，首次建连必然失败，
   /// 而冷启动不会触发 `reconnectIfNeededOnResume`（App 已在 resumed 态）。
-  /// 没有这一拍重试，用户只能手动点「重新连接」。
+  ///
+  /// 断线场景同样要吃这一拍：**桌面版（Windows）没有「切后台再回前台」**，
+  /// 运行期 socket 断掉后 `reconnectIfNeededOnResume` 等于不存在，实测杀宿主后
+  /// 70 秒不点任何控件就一直停在「连接失败」（`MOBILE-RECONNECT-DESKTOP-1`）。
   @visibleForTesting
   final Duration autoRetryDelay;
+
+  /// 自动重试的**次数上限（不含首次）**。**有限次**是刻意的：断网抖动时不无限重试，
+  /// 用尽就停手并把「连接失败 + 原因」留在界面上，等用户下拉刷新 / 回前台 / 点重连
+  /// （这些显式动作会把计数归零，重新给一轮自愈预算）。
+  @visibleForTesting
+  final int autoRetryAttempts;
 
   /// 提交回答后等待宿主任何下行帧的时限（超时即提示「PC 未响应」）。
   ///
@@ -386,8 +396,11 @@ final class BridgeConnectionController extends ChangeNotifier
   /// 切换 / 删除档案）清除——显式离开后不许再自动拉起会话。
   String? _resumeSid;
 
-  /// 启动自动重连的一次性重试定时器（null = 无待触发重试；dispose 时必须取消）。
+  /// 自动重连的重试定时器（null = 无待触发重试；dispose 时必须取消）。
   Timer? _autoRetryTimer;
+
+  /// 本轮「自愈窗口」内已用掉的自动重试次数（连上成功 / 用户显式动作即归零）。
+  int _autoRetryUsed = 0;
 
   /// 提交回答后的「等待宿主响应」定时器（任何下行帧即取消；超时则提示未响应）。
   Timer? _answerAckTimer;
@@ -570,19 +583,29 @@ final class BridgeConnectionController extends ChangeNotifier
     if (profile == null) return;
     _notify();
     if (autoConnect) {
-      await reconnect();
-      // 冷启动瞬间 Android 的 Wi-Fi 可能还没就绪：首次失败后安排一次延迟重试。
-      // 只重试一次（不无限循环）；用户切后台再回来仍由 reconnectIfNeededOnResume 兜底。
+      await reconnect(userInitiated: true);
+      // 冷启动瞬间 Android 的 Wi-Fi 可能还没就绪 / 桌面端对端可能还没起：
+      // 失败就进有限次自动重试链（`_scheduleAutoRetry` 自己管次数上限）。
       if (status == BridgeConnectionStatus.failed) _scheduleAutoRetry();
     }
   }
 
-  /// 安排一次启动重连重试（幂等：已有待触发重试时不叠加）。
+  /// 安排一次自动重连重试（幂等：已有待触发重试时不叠加；次数用尽即停手）。
+  ///
+  /// 触发面有两个，共用这一条链：冷启动首次连不上、运行期 socket 断掉。
+  /// 断线也走这里的理由：桌面版没有「回前台」事件，不安排重试就只能靠用户点。
   void _scheduleAutoRetry() {
+    if (_disposed || profile == null) return;
     if (_autoRetryTimer != null) return;
+    if (_autoRetryUsed >= autoRetryAttempts) return;
+    _autoRetryUsed += 1;
     _autoRetryTimer = Timer(autoRetryDelay, () {
       _autoRetryTimer = null;
       if (_disposed) return;
+      // 只在**仍处失败态**时重试。这两秒里用户可能已经手动连上（或另一次尝试在跑），
+      // 此时再 reconnect 会 `_closeClient` 掉刚建好的连接重开一遍——多一次断连 + 一次写盘，
+      // 界面上表现为「明明连上了又闪一次连接中」。
+      if (status != BridgeConnectionStatus.failed) return;
       unawaited(reconnect());
     });
   }
@@ -598,6 +621,8 @@ final class BridgeConnectionController extends ChangeNotifier
   /// @param raw 用户粘贴的 `memora-pair://v2?...`
   /// @param label 自定义备注名（可空；空 = 不命名，UI 回落 endpoint 展示）
   Future<void> importLinkAndConnect(String raw, {String label = ''}) async {
+    // 导入是新身份 / 新意图：把上一次自愈窗口的计数清掉，别让旧失败吃光重试预算
+    _autoRetryUsed = 0;
     error = null;
     notice = null;
     if (raw.trim().isEmpty) {
@@ -693,8 +718,13 @@ final class BridgeConnectionController extends ChangeNotifier
   ///
   /// 已在连接中就直接返回：生命周期恢复与下拉刷新可能同时触发，
   /// 两路并发建连会让后完成的那条覆盖先完成的连接（并多花一次写盘）。
-  Future<void> reconnect() async {
+  ///
+  /// @param userInitiated 用户/生命周期显式发起的重连（重连按钮、回前台、切档案、导入）：
+  ///   把自动重试计数归零，让「自愈预算」重新可用。自动重试自己调用时传 false，
+  ///   否则计数被自己清零就退化成无限重试。
+  Future<void> reconnect({bool userInitiated = false}) async {
     if (status == BridgeConnectionStatus.connecting) return;
+    if (userInitiated) _autoRetryUsed = 0;
     if (profile == null) {
       error = '还没有导入配对连接串。';
       status = BridgeConnectionStatus.failed;
@@ -718,14 +748,14 @@ final class BridgeConnectionController extends ChangeNotifier
         status == BridgeConnectionStatus.connecting) {
       return;
     }
-    await reconnect();
+    await reconnect(userInitiated: true);
   }
 
   /// 刷新会话列表（复用现有连接；未连接时退回 [reconnect]）。
   Future<void> refreshSessions() async {
     final RemoteBridge? client = _client;
     if (client == null) {
-      await reconnect();
+      await reconnect(userInitiated: true);
       return;
     }
     try {
@@ -1236,7 +1266,7 @@ final class BridgeConnectionController extends ChangeNotifier
     if (status == BridgeConnectionStatus.connecting) return;
     if (profile?.phoneFp == phoneFp) {
       // 已是当前档案：切换退化为重连（点了当前项不该静默无反应）
-      await reconnect();
+      await reconnect(userInitiated: true);
       return;
     }
     PairingProfile? target;
@@ -1257,7 +1287,7 @@ final class BridgeConnectionController extends ChangeNotifier
     profile = target;
     await store?.setActive(phoneFp);
     _notify();
-    await reconnect();
+    await reconnect(userInitiated: true);
   }
 
   /// 删除一份档案（本地身份材料；PC 端设备表条目仍需在 PC 设置页撤销）。
@@ -1437,6 +1467,8 @@ final class BridgeConnectionController extends ChangeNotifier
         _client = client;
         status = BridgeConnectionStatus.connected;
         error = null;
+        // 连上了 = 自愈窗口结束：把自动重试预算还回去（下次断线还能自愈）
+        _autoRetryUsed = 0;
         // 连接成功 = 首次配对已完成（口令已被宿主消费）：内存里的待用口令到此为止
         _pendingPairingPasscode = null;
         // 帧旁听：详情页的增量 / 审批提醒 / 错误都从这里进（请求-应答仍走各自 await）。
@@ -1485,6 +1517,8 @@ final class BridgeConnectionController extends ChangeNotifier
           status = BridgeConnectionStatus.failed;
           error = describeError(connectError);
           _notify();
+          // 身份/批准类失败也排重试是错的：那类失败重试一次仍必败。真正的自愈入口
+          // 在下面「全部端点失败」的尾巴上。
           return;
         }
         lastError = connectError;
@@ -1493,6 +1527,9 @@ final class BridgeConnectionController extends ChangeNotifier
     status = BridgeConnectionStatus.failed;
     error = _describeAllEndpointsFailed(attempted, lastError);
     _notify();
+    // 自动重试的**唯一**排程点：任何一次连接尝试以「全都连不上」收尾，就排下一拍。
+    // 次数上限在 `_scheduleAutoRetry` 里判（用户显式动作会把计数归零）。
+    _scheduleAutoRetry();
   }
 
   /// 连接在运行期死掉：把「已连接」如实改成「连接失败」，留给 UI 重连 / 生命周期恢复。
@@ -1508,9 +1545,13 @@ final class BridgeConnectionController extends ChangeNotifier
     status = BridgeConnectionStatus.failed;
     // 注意：参数名 error 会遮蔽同名字段，必须写 this.error（否则失败原因上不了屏）
     this.error = describeError(error);
-    // 连接已不可用：关掉它，下次 reconnect 从干净状态开始（不在这里自动重连，
-    // 避免断网抖动时无限重试；用户下拉刷新 / 回前台会触发重连）
+    // 连接已不可用：关掉它，下次 reconnect 从干净状态开始。
+    // 断线后**排一次有限次自动重试**：桌面版没有「回前台」，靠用户点就把
+    // 「宿主重启了、客户端还停在连接失败」变成永不解的死局
+    // （`MOBILE-RECONNECT-DESKTOP-1` 真机：杀宿主到恢复之间空等 70 秒）。
+    // 抖动保护靠次数上限（`autoRetryAttempts`），不是靠「干脆不重试」。
     unawaited(_closeClient());
+    _scheduleAutoRetry();
     _notify();
   }
 

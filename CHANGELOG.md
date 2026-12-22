@@ -21,6 +21,18 @@
 
 ### 修复
 
+- **桌面版断线不再永久停在「连接失败」**（`MOBILE-RECONNECT-DESKTOP-1`，2026-12-22
+  桌面版真机暴露）：Windows 桌面 Flutter 没有 `AppLifecycleState.resumed`，原先唯一的
+  兜底 `reconnectIfNeededOnResume` 在桌面版等于不存在，扩展宿主重启后不点任何控件就
+  一直停在「连接失败」。现把「断线自愈」接进既有的 `_scheduleAutoRetry` 单一链条——
+  `autoRetryAttempts`（默认 3 次，2 秒间隔）为**不含首次**的次数上限，用尽即停手并把
+  失败原因留在界面；用户显式动作（重连按钮 / 回前台 / 切档案 / 导入连接串 / 下拉刷新）
+  把计数归零，重新给一轮自愈预算。身份与批准类失败（错口令 / 首配 hello 超时）**不排**
+  重试（重试一次仍必败）。补两条用例（运行期断线自行回「已连接」/ 次数上限用尽后停手）。
+- **会话列表的 `lastOutcome` 语义跟随宿主订正**：内核 `pending` 不再下发
+  （`SESSION-TILE-OUTCOME-STALE-1`），列表只在 `completed` / `interrupted` /
+  `unsettled` 三值上出标签；`session_tile.dart` 与 `handshake.dart` 的注释同步写清
+  「pending 不下发，缺省 = 正在跑 / 查不到」——手机没有活跃度源，不下发才诚实。
 - **正文长按选区不再糊整屏白遮罩**（`9235fe0`，真机实测通过 2026-12-22 / 小米 13
   Android 17）：助手正文与 Markdown 文件预览此前用
   `MarkdownBody(selectable: true)`——它内部是 legacy `flutter/material` 的 `SelectableText`，
