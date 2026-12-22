@@ -16,7 +16,8 @@
   `flutter/material` 的 `MaterialLocalizations`，同名不同源，挂上去等于没挂
   （与白遮罩同一个坑）。补 `test/localizations_test.dart` 两条守卫（zh 下
   `copyButtonLabel` / `selectAllButtonLabel` 为「复制 / 全选」；根 MaterialApp
-  挂的是 material_ui 的代理且 zh-CN 排第一）。
+  挂的是 material_ui 的代理且 zh-CN 排第一）。真机确认 2026-12-22（小米 13 /
+  Android 17，系统语言 zh-CN）：长按正文的工具栏已是「复制 / 全选」。
 
 ### 修复
 
