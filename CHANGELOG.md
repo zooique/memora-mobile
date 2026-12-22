@@ -3,6 +3,19 @@
 本仓的版本记录。发版收据（审查端点 / 门禁三态 / 验收人归属）见
 `docs/方案-手机端发版-20261130.md` §八「已发版收据」——收据是证据，本文件是条目。
 
+## 未发版
+
+### 修复
+
+- **正文长按选区不再糊整屏白遮罩**（`9235fe0`）：助手正文与 Markdown 文件预览此前用
+  `MarkdownBody(selectable: true)`——它内部是 legacy `flutter/material` 的 `SelectableText`，
+  选区工具栏要的 `MaterialLocalizations` 在本仓 `material_ui` 的树里不存在，长按即抛
+  `No MaterialLocalizations found`，选区浮层整片渲染成 `ErrorWidget`（release 底色
+  `0xF0C0C0C0`）＝ 真机上的「长按屏幕一层白色遮罩」。现由 `SelectableMarkdown`
+  （`material_ui` 的 `SelectionArea` + 非 selectable 的 `MarkdownBody`）承载选区，
+  工具栏与主题随 app 走；三处入口（宝卡片 / 工作会话正文 / 文件预览）一并换过去，
+  并补行为用例 + `lib/` 源码扫描守卫（不许重现 legacy 选区链路）。
+
 ## 0.3.1
 
 ### 变更
