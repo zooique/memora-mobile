@@ -10,7 +10,6 @@
 // `material_ui` 的类型同名不同源，挂上去等于没挂（长按白遮罩那条 bug 的同一个坑）。
 library;
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:memora_mobile/src/ui/app.dart';
