@@ -30,4 +30,4 @@
 - 判号：patch（`0.3.1 → 0.3.2`），无新增用户入口 / 无协议字段扩张。
 - 门禁：`check_all` 真校验（34 文件 / 327 用例 / 0 failed），`check_bridge` 真校验（lan + loopback），`check_mtls` 条件跳过（判据空）。
 - 真机：用户本人确认 1 项（zh-CN 长按工具栏文案，口头确认、无截图），其余未验证；归属 = 代跑实测；按 `POST-RELEASE-DEVICE-SWEEP-1` 顺延。
-- 产物核验：待 tag 后补记，三件套字段互洽见 §8.9 文末与 §8.1 行。
+- 产物核验：tag `v0.3.2`（tag 对象 `4178c34f`，commit `95583d4`）；Release published_at `2026-12-25T01:19:08Z`，asset `memora-mobile-0.3.2.apk`（59,030,689 字节），sha256 `718d3ca006f9d16c0db21dda60f27315c83393883dc0350a5fe4e6ccb24bc334`（API `digest` 与 Release body 双处一致）；run `51699781453` conclusion = success（head_sha `95583d4`，7m20s）。资产下载实算遇 HTTP 504 / 超时，未做成、不宣称。三件套字段互洽见 §8.9 文末与 §8.1 行。
